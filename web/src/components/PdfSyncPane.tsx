@@ -1,0 +1,188 @@
+/// <reference types="vite/client" />
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
+import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type RenderTask } from "pdfjs-dist";
+import workerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import type { ReaderPdfMeta, SyncTexBox } from "../types";
+import { Icon } from "./Icon";
+import "../styles/reader-split.css";
+
+GlobalWorkerOptions.workerSrc = workerSrc;
+export interface PdfSyncPaneProps {
+  pdfUrl: string; pdfMeta: ReaderPdfMeta; highlightBoxes: SyncTexBox[];
+  targetPage?: number | null; syncPulseKey?: number;
+  onBackwardSync?: (page: number, xPt: number, yPt: number) => void;
+  statusMessage?: string | null;
+}
+interface PageSize { width: number; height: number }
+const behavior = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" as const : "smooth" as const;
+const assetRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist/" : "/pdfjs/";
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function PageSurface({ doc, page, scale, scrollRoot, onSize }: {
+  doc: PDFDocumentProxy; page: number; scale: number;
+  scrollRoot: RefObject<HTMLDivElement | null>; onSize: (page: number, size: PageSize) => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const node = root.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(entries => setVisible(entries[0].isIntersecting), { root: scrollRoot.current, rootMargin: "600px 0px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [scrollRoot]);
+  useEffect(() => {
+    if (!visible || !root.current) return;
+    const host = root.current;
+    let cancelled = false;
+    let render: RenderTask | undefined;
+    let text: TextLayer | undefined;
+    // Each generation owns its canvas: a cancelled task never races a new zoom render.
+    const canvas = document.createElement("canvas");
+    canvas.setAttribute("aria-hidden", "true");
+    const layer = document.createElement("div");
+    layer.className = "pdf-text-layer";
+    host.replaceChildren(canvas, layer);
+    setError(null);
+    void (async () => {
+      const pdfPage = await doc.getPage(page);
+      if (cancelled) return;
+      const base = pdfPage.getViewport({ scale: 1 });
+      onSize(page, { width: base.width, height: base.height });
+      const viewport = pdfPage.getViewport({ scale });
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.ceil(viewport.width * dpr);
+      canvas.height = Math.ceil(viewport.height * dpr);
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+      layer.style.setProperty("--total-scale-factor", String(scale));
+      render = pdfPage.render({ canvas, viewport, transform: [dpr, 0, 0, dpr, 0, 0] });
+      text = new TextLayer({ textContentSource: pdfPage.streamTextContent(), container: layer, viewport });
+      await Promise.all([render.promise, text.render()]);
+    })().catch(error => { if (!cancelled) setError(errorText(error)); });
+    return () => { cancelled = true; render?.cancel(); text?.cancel(); host.replaceChildren(); canvas.width = canvas.height = 0; };
+  }, [doc, page, scale, visible, onSize]);
+  return <><div className="pdf-page-surface" ref={root} />{error && <p className="pdf-page-error" role="alert">第 {page} 页加载失败：{error}</p>}</>;
+}
+
+export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncPulseKey, onBackwardSync, statusMessage }: PdfSyncPaneProps) {
+  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  const [sizes, setSizes] = useState<Record<number, PageSize>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [width, setWidth] = useState(600);
+  const [zoom, setZoom] = useState("fit");
+  const [page, setPage] = useState(1);
+  const [pageInput, setPageInput] = useState("1");
+  const [clickMode, setClickMode] = useState(false);
+  const [ripple, setRipple] = useState<{ page: number; x: number; y: number; key: number } | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const pages = useRef(new Map<number, HTMLDivElement>());
+  const rememberSize = useRef((n: number, size: PageSize) => setSizes(old => old[n]?.width === size.width && old[n]?.height === size.height ? old : { ...old, [n]: size })).current;
+  useEffect(() => {
+    setDoc(null); setSizes({}); setError(null); setPage(1); setRipple(null);
+    if (!pdfMeta.available) return;
+    let cancelled = false;
+    const task = getDocument({
+      url: pdfUrl,
+      cMapUrl: `${assetRoot}cmaps/`,
+      cMapPacked: true,
+      iccUrl: `${assetRoot}iccs/`,
+      standardFontDataUrl: `${assetRoot}standard_fonts/`,
+      wasmUrl: `${assetRoot}wasm/`,
+    });
+    void (async () => {
+      const loaded = await task.promise;
+      const first = await loaded.getPage(1);
+      if (cancelled) return;
+      const viewport = first.getViewport({ scale: 1 });
+      setSizes({ 1: { width: viewport.width, height: viewport.height } });
+      setDoc(loaded);
+      // Measure mixed-size pages in bounded batches; page 1 supplies immediate placeholders.
+      for (let start = 2; start <= loaded.numPages && !cancelled; start += 8) {
+        const measured = await Promise.all(Array.from({ length: Math.min(8, loaded.numPages - start + 1) }, async (_, i) => {
+          const n = start + i;
+          const p = await loaded.getPage(n);
+          const v = p.getViewport({ scale: 1 });
+          return [n, { width: v.width, height: v.height }] as const;
+        }));
+        if (!cancelled) setSizes(old => ({ ...old, ...Object.fromEntries(measured) }));
+      }
+    })().catch(err => { if (!cancelled) setError(errorText(err)); });
+    return () => { cancelled = true; void task.destroy().catch(err => console.error("PDF cleanup failed", err)); };
+  }, [pdfUrl, pdfMeta.mtime_ns, pdfMeta.available]);
+  useEffect(() => {
+    const node = scroll.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => { if (node.clientWidth > 0) setWidth(Math.max(1, node.clientWidth - 32)); });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [pdfMeta.available]);
+  const baseWidth = sizes[1]?.width ?? 612;
+  const scale = zoom === "fit" ? width / baseWidth : Number(zoom);
+  useEffect(() => { setPageInput(String(page)); }, [page]);
+  useEffect(() => {
+    if (!ripple) return;
+    const timer = window.setTimeout(() => setRipple(null), 800);
+    return () => clearTimeout(timer);
+  }, [ripple]);
+  const firstBox = highlightBoxes[0];
+  useEffect(() => {
+    if (!doc) return;
+    const n = firstBox?.page ?? targetPage;
+    if (!n) return;
+    const node = pages.current.get(n);
+    const viewport = scroll.current;
+    if (!node || !viewport) return;
+    const top = node.offsetTop + (firstBox ? Math.max(0, firstBox.v - firstBox.height) * scale : 0);
+    viewport.scrollTo({ top: Math.max(0, top - (firstBox ? viewport.clientHeight / 2 : 0)), behavior: behavior() });
+    setPage(n);
+    // Zoom and lazy measurements must not re-trigger user-requested synchronization.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, highlightBoxes, targetPage, syncPulseKey]);
+  const jump = (n: number) => {
+    if (!doc) return;
+    const next = Math.min(doc.numPages, Math.max(1, Math.trunc(n) || 1));
+    const node = pages.current.get(next);
+    if (node) scroll.current?.scrollTo({ top: node.offsetTop, behavior: behavior() });
+    setPage(next); setPageInput(String(next));
+  };
+  const backward = (event: MouseEvent<HTMLDivElement>, n: number) => {
+    if (!onBackwardSync || !pdfMeta.synctex_available) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left)) / scale;
+    const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top)) / scale;
+    setRipple({ page: n, x, y, key: performance.now() });
+    onBackwardSync(n, x, y);
+  };
+  if (!pdfMeta.available) return <div className="reader-pane-message">当前论文尚未检测到已编译的 PDF</div>;
+  return <section className="pdf-sync-pane" aria-label="PDF 成稿">
+    <div className="pdf-toolbar">
+      <button type="button" aria-label="上一页" disabled={!doc || page <= 1} onClick={() => jump(page - 1)}><Icon name="up" /></button>
+      <form onSubmit={e => { e.preventDefault(); jump(Number(pageInput)); }}><input aria-label="跳转 PDF 页码" type="number" min={1} max={doc?.numPages ?? 1} value={pageInput} onChange={e => setPageInput(e.target.value)} disabled={!doc} /><span> / {doc?.numPages ?? "—"}</span></form>
+      <button type="button" aria-label="下一页" disabled={!doc || page >= doc.numPages} onClick={() => jump(page + 1)}><Icon name="down" /></button>
+      <select aria-label="PDF 缩放" value={zoom} onChange={e => setZoom(e.target.value)}><option value="fit">适应宽度</option>{[.75, 1, 1.25, 1.5].map(n => <option key={n} value={n}>{n * 100}%</option>)}</select>
+      <button type="button" aria-pressed={clickMode} disabled={!onBackwardSync || !pdfMeta.synctex_available} onClick={() => setClickMode(!clickMode)} title="关闭时双击 PDF 反查，支持正常选择文字">单击反查</button>
+    </div>
+    <div className="pdf-sync-status" role="status">{statusMessage || (doc ? clickMode ? "单击页面定位源码" : "双击页面定位源码 · 可选择复制文字" : "正在加载 PDF…")}</div>
+    {error && <p className="reader-pane-message" role="alert">PDF 加载失败：{error}</p>}
+    <div className={`pdf-scroll-viewport${clickMode ? " is-click-sync" : ""}`} ref={scroll} tabIndex={0} aria-label="PDF 页面" onScroll={() => {
+      const viewport = scroll.current;
+      if (!viewport) return;
+      const center = viewport.scrollTop + viewport.clientHeight / 2;
+      for (const [n, node] of pages.current) if (node.offsetTop + node.offsetHeight >= center) { setPage(n); break; }
+    }}>
+      {doc && Array.from({ length: doc.numPages }, (_, index) => {
+        const n = index + 1;
+        const size = sizes[n] ?? sizes[1];
+        return <div key={n} className="pdf-page-sheet" data-page={n} aria-label={`第 ${n} 页`} ref={node => { if (node) pages.current.set(n, node); else pages.current.delete(n); }} style={{ width: size.width * scale, height: size.height * scale, aspectRatio: `${size.width} / ${size.height}` }} onClick={e => { if (clickMode) backward(e, n); }} onDoubleClick={e => { if (!clickMode) backward(e, n); }}>
+          <PageSurface doc={doc} page={n} scale={scale} scrollRoot={scroll} onSize={rememberSize} />
+          <div className="pdf-sync-overlays" aria-hidden="true">
+            {highlightBoxes.filter(box => box.page === n).map((box, i) => <div key={`${syncPulseKey}-${i}`} className="synctex-highlight-box" style={{ left: Math.max(0, box.h) * scale, top: Math.max(0, box.v - Math.max(0, box.height)) * scale, width: Math.max(12, box.width) * scale, height: (box.height <= 0 ? 14 : Math.max(10, box.height)) * scale } as CSSProperties} />)}
+            {ripple?.page === n && <span key={ripple.key} className="synctex-ripple" style={{ left: ripple.x * scale, top: ripple.y * scale }} />}
+          </div>
+        </div>;
+      })}
+    </div>
+  </section>;
+}

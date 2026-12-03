@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchKwic } from "../api";
+import { readerHref } from "../lib/router";
 import type { AnalyticsResponse, KwicResponse, WordCloudTerm } from "../types";
 
 interface AnalyticsViewProps {
@@ -196,10 +197,10 @@ export function AnalyticsView({ data, scope, onScopeChange }: AnalyticsViewProps
                 <ul className="hit-list kwic-hits">
                   {kwic.hits.map((h, i) => (
                     <li key={`${h.file}-${h.line}-${i}`} className="hit-item">
-                      <div className="mono small muted">
+                      <a className="mono xsmall muted" href={readerHref(h.file, h.line)}>
                         {h.chapter_num !== null ? `第${h.chapter_num}章 · ` : ""}
                         {h.file}:{h.line}
-                      </div>
+                      </a>
                       <div className="hit-text">{highlightWord(h.text, kwic.word)}</div>
                     </li>
                   ))}
@@ -277,9 +278,9 @@ export function AnalyticsView({ data, scope, onScopeChange }: AnalyticsViewProps
                             style={{
                               backgroundColor:
                                 i === j
-                                  ? "var(--surface-subtle)"
-                                  : `rgba(56, 189, 248, ${alpha.toFixed(2)})`,
-                              color: "var(--text)",
+                                  ? "var(--surface-2)"
+                                  : `color-mix(in srgb, var(--heat) ${Math.round(alpha * 100)}%, transparent)`,
+                              color: i !== j && val > 0.55 ? "var(--on-heat)" : "var(--text)",
                             }}
                           >
                             {val.toFixed(2)}
@@ -323,10 +324,10 @@ export function AnalyticsView({ data, scope, onScopeChange }: AnalyticsViewProps
                   <li key={`${p.file}-${p.line}-${i}`} className="hit-item">
                     <div className="todo-head">
                       <span className="badge badge-warn mono">{p.char_count} 字</span>
-                      <span className="mono small muted">
+                      <a className="mono xsmall muted" href={readerHref(p.file, p.line)}>
                         {p.chapter_num !== null ? `第${p.chapter_num}章 · ` : ""}
                         {p.file}:{p.line}
-                      </span>
+                      </a>
                     </div>
                     <div className="small muted" style={{ marginTop: 4 }}>
                       {p.preview}
@@ -373,8 +374,12 @@ export function AnalyticsView({ data, scope, onScopeChange }: AnalyticsViewProps
                       </td>
                       <td className="num mono">{ng.count}</td>
                       <td className="num mono">{ng.chapter_count}</td>
-                      <td className="mono small muted">
-                        {ng.samples.map((s) => `${s.file}:${s.line}`).join(", ")}
+                      <td className="mono xsmall muted">
+                        {ng.samples.map((s, k) => (
+                          <a key={k} className="loc-link" href={readerHref(s.file, s.line)}>
+                            {s.file}:{s.line}
+                          </a>
+                        ))}
                       </td>
                     </tr>
                   ))}
@@ -441,10 +446,14 @@ export function AnalyticsView({ data, scope, onScopeChange }: AnalyticsViewProps
                         </td>
                         <td className="small">
                           <div>{a.definition || <span className="muted">—</span>}</div>
-                          <div className="mono muted small">
-                            {a.first_occurrence
-                              ? `${a.first_occurrence.file}:${a.first_occurrence.line}`
-                              : "未在正文出现"}
+                          <div className="mono muted xsmall">
+                            {a.first_occurrence ? (
+                              <a className="loc-link" href={readerHref(a.first_occurrence.file, a.first_occurrence.line)}>
+                                {a.first_occurrence.file}:{a.first_occurrence.line}
+                              </a>
+                            ) : (
+                              "未在正文出现"
+                            )}
                             {a.defined_in_nomenclature ? " · 符号表" : ""}
                           </div>
                         </td>

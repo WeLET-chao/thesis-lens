@@ -98,6 +98,11 @@ def test_parse_demo_thesis_counts_and_refs(tmp_path: Path) -> None:
     # Verify orphan detection
     assert snap["orphan_figures"][0]["filename"] == "unused_draft_plot.pdf"
 
+    # Reader outline and paragraph spans
+    sections = [h for h in snap["outline"] if h["level"] in ("section", "subsection", "subsubsection")]
+    assert len(sections) == s["section_count"]
+    assert all(p["end_line"] >= p["line"] for p in snap["paragraphs"])
+
 
 def test_table_parser_spans_siunitx_math_and_fallback() -> None:
     raw = r"""
@@ -256,6 +261,20 @@ def test_server_endpoints_readonly_enforcement_and_sse(tmp_path: Path) -> None:
             assert gr["summary"]["total_labels"] >= 10
             assert gr["summary"]["cross_chapter_refs"] >= 1
             assert gr["summary"]["dangling_ref_count"] == 0
+
+        with urllib.request.urlopen(f"{base}/api/reader", timeout=5) as r:
+            rd = json.loads(r.read().decode("utf-8"))
+            chapter_heads = [h for h in rd["outline"] if h["level"] == "chapter"]
+            assert len(chapter_heads) >= 3
+            assert all(h["file"] and h["line"] >= 1 for h in rd["outline"])
+            assert rd["paragraphs"] and all(p["end_line"] >= p["line"] for p in rd["paragraphs"])
+            assert {c["id"] for c in rd["chapters"]} >= {h["chapter_id"] for h in rd["outline"]}
+
+        for method in ("POST", "PUT", "DELETE"):
+            req = urllib.request.Request(f"{base}/api/reader", method=method, data=b"{}")
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req, timeout=5)
+            assert exc_info.value.code == 405
 
         # Strictly read-only: POST/PUT/DELETE must return 405 on all endpoints
         for endpoint in ("/api/overview", "/api/graph"):

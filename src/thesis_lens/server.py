@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import queue
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -39,6 +41,7 @@ from .overlay import (
 )
 from .parser import parse_thesis, search_thesis_numbers_and_text
 from .pdf_assets import AssetManager
+from .synctex import backward_sync, forward_sync, locate_compiled_pdf, read_tex_source, tex_source_path
 
 
 def locate_web_dist() -> Optional[Path]:
@@ -53,6 +56,38 @@ def locate_web_dist() -> Optional[Path]:
         if (cand / "index.html").is_file():
             return cand.resolve()
     return None
+
+
+def build_reader_payload(snap: Dict[str, Any]) -> Dict[str, Any]:
+    """Assemble the chapter reader view from an existing snapshot (no file access)."""
+    chapters = [
+        {
+            "id": c["id"],
+            "number": c["number"],
+            "title": c["title"],
+            "file": c["file"],
+            "zone": c["zone"],
+            "char_count": c["char_count"],
+        }
+        for c in snap.get("chapters", [])
+    ]
+    paragraphs = [
+        {
+            "file": p["file"],
+            "line": p["line"],
+            "end_line": p.get("end_line", p["line"]),
+            "chapter_id": p["chapter_id"],
+            "char_count": p["char_count"],
+            "text": p["text"],
+            "segments": p.get("segments", []),
+        }
+        for p in snap.get("paragraphs", [])
+    ]
+    return {"chapters": chapters, "outline": list(snap.get("outline", [])), "paragraphs": paragraphs,
+            "equations": list(snap.get("equations", [])), "lists": list(snap.get("lists", [])),
+            "bib_map": dict(snap.get("bib_map", {})),
+            "pdf": {"available": False, "filename": None, "size_bytes": 0, "mtime_ns": 0,
+                    "page_count": None, "synctex_available": False}}
 
 
 class ThesisWorkspace:
@@ -107,7 +142,7 @@ class ThesisWorkspace:
                     except OSError:
                         continue
 
-        _scan_dir(self.config.tex_root, (".tex", ".bib", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps"))
+        _scan_dir(self.config.tex_root, (".tex", ".bib", ".pdf", ".synctex.gz", ".synctex", ".png", ".jpg", ".jpeg", ".svg", ".eps"))
         for src_dir in self.config.figure_source_dirs:
             _scan_dir(src_dir, (".py", ".svg", ".m", ".r", ".tikz", ".drawio"))
         if self.config.config_path and self.config.config_path.is_file():
@@ -167,6 +202,14 @@ class ThesisWorkspace:
         with self._lock:
             self._analytics_cache[scope] = result
         return result
+
+    def get_reader(self) -> Dict[str, Any]:
+        """Read-only chapter reader payload: heading outline plus cleaned prose paragraphs."""
+        snap = self.get_snapshot()
+        payload = build_reader_payload(snap)
+        payload["pdf"] = {key: value for key, value in locate_compiled_pdf(self.config).items()
+                          if key != "pdf_path"}
+        return payload
 
     def get_kwic(self, word: str, scope: str = "all") -> Dict[str, Any]:
         snap = self.get_snapshot()
@@ -465,15 +508,94 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
             if os.environ.get("THESIS_LENS_DEBUG"):
                 super().log_message(format, *args)
 
-        def _send_json(self, payload: Any, status: int = 200) -> None:
+        def _send_json(self, payload: Any, status: int = 200, headers: Optional[Dict[str, str]] = None) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
+
+        def _serve_reader_pdf(self) -> None:
+            meta = locate_compiled_pdf(workspace.config)
+            if not meta["available"]:
+                self._send_json({"error": "Compiled PDF not found"}, status=404)
+                return
+            with meta["pdf_path"].open("rb") as stream:
+                st = os.fstat(stream.fileno())
+                total = st.st_size
+                etag = f'"pdf-{st.st_mtime_ns}-{total}"'
+                cache_headers = {"ETag": etag, "Accept-Ranges": "bytes"}
+                validators = [item.strip() for item in self.headers.get("If-None-Match", "").split(",")]
+                if any(item == "*" or item.removeprefix("W/") == etag for item in validators):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.end_headers()
+                    return
+                start, end, status = 0, total - 1, 200
+                range_header = self.headers.get("Range")
+                if range_header and self.headers.get("If-Range", etag) == etag:
+                    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+                    valid = bool(match and (match[1] or match[2]) and total)
+                    if valid:
+                        left, right = match.groups()
+                        if left:
+                            start = int(left)
+                            end = min(int(right), total - 1) if right else total - 1
+                        else:
+                            length = int(right)
+                            start, end = max(0, total - length), total - 1
+                            valid = length > 0
+                        valid = valid and 0 <= start <= end < total
+                    if not valid:
+                        self._send_json({"error": "Invalid byte range"}, status=416,
+                                        headers={**cache_headers, "Content-Range": f"bytes */{total}"})
+                        return
+                    status = 206
+                length = max(0, end - start + 1)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Length", str(length))
+                self.send_header("Cache-Control", "private, max-age=0")
+                for key, value in cache_headers.items():
+                    self.send_header(key, value)
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.end_headers()
+                if self.command == "HEAD":
+                    return
+                stream.seek(start)
+                try:
+                    while length:
+                        chunk = stream.read(min(65536, length))
+                        if not chunk:
+                            # A concurrent rebuild truncated this version. Closing
+                            # the response preserves Content-Length failure semantics.
+                            self.close_connection = True
+                            break
+                        self.wfile.write(chunk)
+                        length -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+
+        def _reader_source_path(self, rel_file: str) -> Optional[Path]:
+            try:
+                candidate = tex_source_path(workspace.config, rel_file)
+            except ValueError:
+                self._send_json({"error": "Source file is required"}, status=400)
+                return None
+            except PermissionError:
+                self._send_json({"error": "Forbidden source path"}, status=403)
+                return None
+            if not candidate.is_file():
+                self._send_json({"error": "Source file not found"}, status=404)
+                return None
+            return candidate
 
         def _read_json_body(self, max_bytes: int = 2 * 1024 * 1024) -> Any:
             raw_len = self.headers.get("Content-Length", "0")
@@ -701,6 +823,60 @@ def _make_handler(workspace: ThesisWorkspace, web_dist: Optional[Path]):
                 scope = params.get("scope", ["all"])[0] or "all"
                 res = workspace.get_kwic(word=word, scope=scope)
                 self._send_json({**res, **workspace.get_meta()})
+                return
+
+            if path in ("/api/reader/pdf", "/api/pdf"):
+                self._serve_reader_pdf()
+                return
+
+            if path in ("/api/reader/source", "/api/source"):
+                rel_file = params.get("file", [""])[0]
+                if self._reader_source_path(rel_file) is not None:
+                    source = read_tex_source(workspace.config, rel_file)
+                    self._send_json(source if source is not None else {"error": "Source file not found"},
+                                    status=200 if source is not None else 404)
+                return
+
+            if path in ("/api/reader/synctex/forward", "/api/synctex/forward"):
+                rel_file = params.get("file", [""])[0]
+                try:
+                    line = int(params.get("line", [""])[0])
+                    col = int(params.get("col", ["1"])[0])
+                    if not rel_file or line < 1 or col < 1:
+                        raise ValueError("Invalid source position")
+                except ValueError:
+                    self._send_json({"error": "Expected file, positive line and column"}, status=400)
+                    return
+                if self._reader_source_path(rel_file) is None:
+                    return
+                try:
+                    result = forward_sync(workspace.config, rel_file, line, col)
+                except (RuntimeError, ValueError, OSError):
+                    self._send_json({"error": "SyncTeX lookup failed"}, status=503)
+                    return
+                self._send_json(result)
+                return
+
+            if path in ("/api/reader/synctex/backward", "/api/synctex/backward"):
+                try:
+                    page = int(params.get("page", [""])[0])
+                    x = float(params.get("x", [""])[0])
+                    y = float(params.get("y", [""])[0])
+                    if page < 1 or not math.isfinite(x) or not math.isfinite(y):
+                        raise ValueError("Invalid PDF position")
+                except ValueError:
+                    self._send_json({"error": "Expected positive page and finite x, y"}, status=400)
+                    return
+                try:
+                    result = backward_sync(workspace.config, page, x, y)
+                except (RuntimeError, ValueError, OSError):
+                    self._send_json({"error": "SyncTeX lookup failed"}, status=503)
+                    return
+                self._send_json(result)
+                return
+
+            if path == "/api/reader":
+                self._send_json({**workspace.get_reader(), **workspace.get_meta()})
                 return
 
             if path == "/api/citations":

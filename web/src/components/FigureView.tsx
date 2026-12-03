@@ -1,13 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { copyToClipboard, figureImageUrl } from "../api";
+import { clearRouteParams, readerHref, routeHref } from "../lib/router";
 import type { ComparePreset, FigureAsset, FigureItem, FiguresResponse, NavigateCommand } from "../types";
+import { Icon } from "./Icon";
 import { MathText } from "./MathText";
+import { NoteButton } from "./NoteButton";
 
 interface FigureViewProps {
   data: FiguresResponse;
   navDirective?: NavigateCommand | null;
   onUiStateChange?: (state: { compare_figures: string[]; selected_figure: string | null }) => void;
+  focusId?: string;
+  showOrphansInitially?: boolean;
+}
+
+function figureDraft(fig: FigureItem) {
+  return {
+    id: `figure:${fig.id}`,
+    kind: "figure" as const,
+    title: `图 ${fig.number} ${fig.caption_zh || fig.caption_en}`.trim(),
+    location: { file: fig.file, line: fig.line },
+    href: routeHref("figures", { focus: fig.id }),
+  };
 }
 
 type ScaleMode = "fit-width" | "fit-height" | "physical";
@@ -42,13 +57,13 @@ function resolveFigureByQuery(figures: FigureItem[], q: string): FigureItem | un
   );
 }
 
-export function FigureView({ data, navDirective, onUiStateChange }: FigureViewProps) {
+export function FigureView({ data, navDirective, onUiStateChange, focusId, showOrphansInitially = false }: FigureViewProps) {
   const [chapterFilter, setChapterFilter] = useState("all");
   const [tagFilter, setTagFilter] = useState("all");
   const [multiOnly, setMultiOnly] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<"all" | "with-source" | "stale" | "no-source">("all");
   const [search, setSearch] = useState("");
-  const [showOrphans, setShowOrphans] = useState(false);
+  const [showOrphans, setShowOrphans] = useState(showOrphansInitially);
 
   // Compare workbench state (2-4 items, identified by "figId::assetIdx")
   const [compareKeys, setCompareKeys] = useState<string[]>([]);
@@ -69,6 +84,16 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
   const [detailAssetIdx, setDetailAssetIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+
+  // Deep link (#/figures?focus=<id>) opens the detail dialog once.
+  useEffect(() => {
+    if (!focusId) return;
+    const fig = data.figures.find((f) => f.id === focusId);
+    if (fig) {
+      setDetailFig(fig);
+      setDetailAssetIdx(0);
+    }
+  }, [focusId, data.figures]);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -463,7 +488,7 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                           }
                         />
                       ) : (
-                        <div className="missing-img">Missing: {asset.raw_target}</div>
+                        <div className="missing-img">无预览 · {asset.rel_path}</div>
                       )}
                     </div>
                   </div>
@@ -510,10 +535,12 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                         <ul>
                           {fig.refs.map((r, i) => (
                             <li key={`${r.file}-${r.line}-${i}`}>
-                              <span className="mono muted small">
-                                {r.file}:{r.line}
-                              </span>{" "}
-                              {r.snippet}
+                              <a className="ref-jump" href={readerHref(r.file, r.line)}>
+                                <span className="mono muted xsmall">
+                                  {r.file}:{r.line}
+                                </span>
+                                <span>{r.snippet}</span>
+                              </a>
                             </li>
                           ))}
                         </ul>
@@ -534,13 +561,13 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
           </div>
           <div className="orphan-grid">
             {data.orphan_figures.map((o) => (
-              <div key={o.asset_id} className="orphan-card">
+              <div key={o.asset_id || o.rel_path} className="orphan-card">
                 <div className="thumb-box thumb-box-sm">
-                  <img
-                    src={figureImageUrl(o.asset_id, 180, data.revision)}
-                    alt={o.filename}
-                    loading="lazy"
-                  />
+                  {o.asset_id ? (
+                    <img src={figureImageUrl(o.asset_id, 180, data.revision)} alt={o.filename} loading="lazy" />
+                  ) : (
+                    <span className="missing-img">无预览</span>
+                  )}
                 </div>
                 <div className="mono small truncate" title={o.rel_path}>
                   {o.rel_path}
@@ -570,9 +597,11 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                     <span className="badge badge-err">审阅 {fig.open_review_count}</span>
                   )}
                 </div>
+                <NoteButton compact draft={figureDraft(fig)} />
                 <button
                   type="button"
                   className={`btn-compare-toggle ${isSelected ? "is-active" : ""}`}
+                  aria-pressed={isSelected}
                   disabled={!isSelected && compareKeys.length >= 4}
                   onClick={() => toggleCompare(fig.id, 0)}
                 >
@@ -583,6 +612,7 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
               <button
                 type="button"
                 className="thumb-box"
+                aria-label={`查看图 ${fig.number} 详情`}
                 onClick={() => {
                   setDetailFig(fig);
                   setDetailAssetIdx(0);
@@ -595,7 +625,7 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                     loading="lazy"
                   />
                 ) : (
-                  <div className="missing-img">Missing: {primary?.raw_target ?? "none"}</div>
+                  <div className="missing-img">无预览{primary && " · " + primary.rel_path}</div>
                 )}
               </button>
 
@@ -645,7 +675,10 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
         className="detail-dialog"
         aria-labelledby="fig-detail-title"
         {...({ closedby: "any" } as Record<string, string>)}
-        onClose={() => setDetailFig(null)}
+        onClose={() => {
+          setDetailFig(null);
+          if (focusId) clearRouteParams("figures");
+        }}
       >
         {detailFig && (
           <div className="detail-dialog-inner">
@@ -660,6 +693,10 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                 </div>
               </div>
               <div className="detail-actions">
+                <a className="btn-secondary small" href={readerHref(detailFig.file, detailFig.line)}>
+                  <Icon name="locate" size={14} /> 精读定位
+                </a>
+                <NoteButton draft={figureDraft(detailFig)} />
                 {detailFig.label && (
                   <button
                     type="button"
@@ -689,11 +726,11 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                 </button>
                 <button
                   type="button"
-                  className="btn-ghost"
+                  className="icon-btn"
                   aria-label="关闭详情"
                   onClick={() => dialogRef.current?.close()}
                 >
-                  ✕
+                  <Icon name="x" />
                 </button>
               </div>
             </header>
@@ -725,7 +762,7 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                         alt={detailFig.caption_zh || detailFig.number}
                       />
                     ) : (
-                      <div className="missing-img">Missing: {cur.raw_target}</div>
+                      <div className="missing-img">无预览 · {cur.rel_path}</div>
                     )}
                   </div>
                   <div className="detail-side">
@@ -780,10 +817,12 @@ export function FigureView({ data, navDirective, onUiStateChange }: FigureViewPr
                         <ul className="ref-list">
                           {detailFig.refs.map((r, i) => (
                             <li key={`${r.file}-${r.line}-${i}`}>
-                              <div className="mono muted small">
-                                {r.file}:{r.line} · {r.section_title}
-                              </div>
-                              <div className="small">{r.snippet}</div>
+                              <a className="ref-jump" href={readerHref(r.file, r.line)}>
+                                <span className="mono muted xsmall">
+                                  {r.file}:{r.line} · {r.section_title}
+                                </span>
+                                <span className="small">{r.snippet}</span>
+                              </a>
                             </li>
                           ))}
                         </ul>

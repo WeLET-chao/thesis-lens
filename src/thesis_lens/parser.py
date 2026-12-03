@@ -23,7 +23,7 @@ GRAPHICSEXT_RE = re.compile(r"\\DeclareGraphicsExtensions\s*\{([^}]+)\}")
 ADDBIB_RE = re.compile(r"\\addbibresource(?:\[[^\]]*\])?\s*\{([^}]+)\}")
 BIBLIO_RE = re.compile(r"\\bibliography\s*\{([^}]+)\}")
 
-HEADING_RE = re.compile(r"\\(chapter|section|subsection|subsubsection)(\*?)(?:\[[^\]]*\])?\s*\{")
+HEADING_RE = re.compile(r"\\(chapter|section|subsection|subsubsection|paragraph)(\*?)(?:\[[^\]]*\])?\s*\{")
 ENV_START_RE = re.compile(r"\\begin\{(figure\*?|table\*?|sidewaystable\*?|longtable|equation|align|gather|multline|eqnarray)\}")
 INCLUDEGRAPHICS_RE = re.compile(r"\\includegraphics(?:\[([^\]]*)\])?\s*\{([^}]+)\}")
 LABEL_RE = re.compile(r"\\label\s*\{([^}]+)\}")
@@ -237,6 +237,10 @@ def parse_bibtex_file(path: Path) -> List[Dict[str, Any]]:
         author_m = re.search(r"\bauthor\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]*)\")", fields_raw, re.I | re.S)
         title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else ""
         author = (author_m.group(1) or author_m.group(2) or "").strip() if author_m else ""
+        venues = {}
+        for field in ("journal", "booktitle", "publisher", "school", "institution"):
+            match = re.search(r"\b" + field + r'\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|"([^"]*)")', fields_raw, re.I | re.S)
+            venues[field] = re.sub(r"\s+", " ", (match.group(1) or match.group(2) or "").replace("{", "").replace("}", "")).strip() if match else ""
         entries.append(
             {
                 "key": key,
@@ -245,6 +249,7 @@ def parse_bibtex_file(path: Path) -> List[Dict[str, Any]]:
                 "title": re.sub(r"\s+", " ", title.replace("{", "").replace("}", "")),
                 "author": re.sub(r"\s+", " ", author.replace("{", "").replace("}", "")),
                 "file": path.name,
+                **venues,
             }
         )
     return entries
@@ -361,6 +366,112 @@ def _extract_context_snippet(
     plain = re.sub(r"(\d)\s+%", r"\1%", plain)
     plain = re.sub(r"[ \t]+", " ", plain).strip()
     return plain[:280], segs
+
+
+DISPLAY_ENVS = ("equation", "equation*", "align", "align*", "gather", "gather*",
+                "multline", "multline*", "eqnarray", "eqnarray*")
+READER_REMOVED_ENVS = ("figure", "figure*", "table", "table*", "sidewaystable",
+                       "sidewaystable*", "longtable", "verbatim", "lstlisting")
+
+
+def _reader_blocks(text: str) -> List[Tuple[int, int, str, str]]:
+    """Find display blocks, skipping floats and literal environments as a whole."""
+    pattern = re.compile(r"\\begin\{(" + "|".join(re.escape(e) for e in
+                         DISPLAY_ENVS + READER_REMOVED_ENVS) + r")\}|\\\[")
+    blocks = []
+    pos = 0
+    while True:
+        match = pattern.search(text, pos)
+        if match is None:
+            break
+        env = match.group(1)
+        if env is None:
+            close = re.search(r"\\\]", text[match.end():])
+            bounds = ((match.end() + close.start(), match.end() + close.end())
+                      if close else None)
+            env = "\\["
+        else:
+            bounds = _find_matching_env_end(text, env, match.end())
+        if bounds is None:
+            pos = match.end()
+            continue
+        body_end, end = bounds
+        blocks.append((match.start(), end, env, text[match.end():body_end]))
+        pos = end
+    return blocks
+
+
+def _mask_reader_spans(text: str, spans: List[Tuple[int, int]]) -> str:
+    # Preserve both line offsets and break boundaries, even for same-line blocks.
+    for start, end in sorted(spans, reverse=True):
+        masked = re.sub(r"[^\n]", " ", text[start:end])
+        if masked:
+            masked = "\0" + masked[1:-1] + ("\0" if len(masked) > 1 else "")
+        text = text[:start] + masked + text[end:]
+    return text
+
+
+def _reader_layout(raw: str) -> str:
+    """Blank layout syntax while retaining all source positions and newlines."""
+    pattern = (
+        r"\\(?:tolerance|emergencystretch)\s*=\s*[+-]?[\d.]+[ \t]*(?:pt|em|ex|cm|mm|in)?"
+        r"|\\(?:begingroup|endgroup|relax|noindent|allowbreak|centering)\b(?:\{\})?"
+        r"|\\(?:label|vspace|hspace)\*?[ \t]*\{[^}]*\}"
+    )
+    return re.sub(pattern, lambda m: re.sub(r"[^\n]", " ", m.group(0)), raw)
+
+
+def _reader_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[str]]:
+    """Remove harmless layout declarations without flattening inline semantics."""
+    return normalize_latex_inline(re.sub(r"\s+", " ", _reader_layout(raw)).strip())
+
+
+def _reader_lists(text: str, rel_file: str, chapter_id: str,
+                  line_offset: int) -> Tuple[List[Dict[str, Any]], str]:
+    tokens = re.compile(r"\\(begin|end)\{(itemize|enumerate)\}")
+    stack: List[re.Match] = []
+    spans = []
+    blocks = []
+    for token in tokens.finditer(text):
+        if token.group(1) == "begin":
+            stack.append(token)
+            continue
+        if not stack or stack[-1].group(2) != token.group(2):
+            continue
+        opening = stack.pop()
+        if stack:
+            continue
+        start, end = opening.start(), token.end()
+        body = text[opening.end():token.start()]
+        # Flatten nested lists into source-ordered items. Blanking environment
+        # markers retains the exact original item line numbers.
+        body = tokens.sub(lambda m: " " * len(m.group(0)), body)
+        item_tokens = list(re.finditer(r"\\item(?![A-Za-z])", body))
+        items = []
+        for idx, item in enumerate(item_tokens):
+            item_end = item_tokens[idx + 1].start() if idx + 1 < len(item_tokens) else len(body)
+            cur = item.end()
+            optional = extract_bracket(body, cur)
+            prefix = ""
+            if optional:
+                prefix, cur = optional
+                prefix += " "
+            content = body[cur:item_end]
+            segments, plain, _ = _reader_inline(prefix + content)
+            if not plain:
+                continue
+            items.append({
+                "line": _line_number_at(text, opening.end() + item.start()) + line_offset,
+                "end_line": _line_number_at(text, opening.end() + cur + len(content.rstrip())) + line_offset,
+                "text": plain, "segments": segments,
+            })
+        line = _line_number_at(text, start) + line_offset
+        blocks.append({"id": f"list:{rel_file}:{line}", "file": rel_file,
+                       "line": line, "end_line": _line_number_at(text, end - 1) + line_offset,
+                       "chapter_id": chapter_id, "ordered": opening.group(2) == "enumerate",
+                       "items": items})
+        spans.append((start, end))
+    return blocks, _mask_reader_spans(text, spans)
 
 
 def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str, Any]:
@@ -511,6 +622,9 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
     todos: List[Dict[str, Any]] = []
     prose_sentences: List[Dict[str, Any]] = []
     paragraphs: List[Dict[str, Any]] = []
+    equations: List[Dict[str, Any]] = []
+    lists: List[Dict[str, Any]] = []
+    outline: List[Dict[str, Any]] = []
     cite_events: List[Dict[str, Any]] = []
     labels_defined: List[Dict[str, Any]] = []
     ref_events: List[Dict[str, Any]] = []
@@ -587,6 +701,20 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
         # Compute prose metrics and cites for this document
         cleaned_prose = _clean_prose_text(text)
         text_metrics = _count_text_metrics(cleaned_prose)
+
+        for h in headings:
+            outline.append(
+                {
+                    "level": h["level"],
+                    "starred": h["starred"],
+                    "title": ch_title if h["level"] == "chapter" and h is ch_headings[0] else h["title"],
+                    "file": rel_file,
+                    "line": h["line"],
+                    "chapter_id": ch_id,
+                    "chapter_num": ch_num,
+                    "zone": zone,
+                }
+            )
 
         doc_cite_keys: List[str] = []
         for cm in CITE_RE.finditer(text):
@@ -676,7 +804,6 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
         doc_fig_count = 0
         doc_tab_count = 0
         doc_eq_count = 0
-        env_label_spans: List[Tuple[int, int]] = []
         pos = 0
         n = len(text)
         while pos < n:
@@ -689,7 +816,6 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 pos = em.end()
                 continue
             body_end, env_end = end_bounds
-            env_label_spans.append((em.start(), env_end))
             env_block = text[em.start() : env_end]
             env_body = text[em.end() : body_end]
             line_no = _line_number_at(text, em.start()) + line_offset
@@ -842,66 +968,71 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                         **parsed_tab,
                     }
                 )
-            elif env_name == "equation":
-                if r"\nonumber" not in env_body and r"\notag" not in env_body:
-                    doc_eq_count += 1
-                    total_equations += 1
-                    ch_key = ch_num or 0
-                    eq_counter_per_ch[ch_key] = eq_counter_per_ch.get(ch_key, 0) + 1
-                    eq_number = f"{ch_num}-{eq_counter_per_ch[ch_key]}" if ch_num is not None else str(total_equations)
-                else:
-                    eq_number = ""
-                for lm in LABEL_RE.finditer(env_body):
-                    lbl_key = lm.group(1).strip()
-                    if lbl_key:
-                        labels_defined.append(
-                            {
-                                "label": lbl_key,
-                                "kind": "equation",
-                                "number": eq_number,
-                                "title": f"式 ({eq_number})" if eq_number else sec_title,
-                                "file": rel_file,
-                                "line": _line_number_at(text, em.end() + lm.start()) + line_offset,
-                                "chapter_id": ch_id,
-                                "chapter_num": ch_num,
-                                "chapter_title": ch_title,
-                                "section_title": sec_title,
-                            }
-                        )
-            elif env_name in ("align", "gather", "multline", "eqnarray"):
-                lines = env_body.split(r"\\")
-                numbered = sum(
-                    1 for ln in lines if ln.strip() and r"\nonumber" not in ln and r"\notag" not in ln
-                )
-                doc_eq_count += numbered
-                total_equations += numbered
-                ch_key = ch_num or 0
-                for lm in LABEL_RE.finditer(env_body):
-                    lbl_key = lm.group(1).strip()
-                    if lbl_key:
-                        eq_counter_per_ch[ch_key] = eq_counter_per_ch.get(ch_key, 0) + 1
-                        eq_number = f"{ch_num}-{eq_counter_per_ch[ch_key]}" if ch_num is not None else str(total_equations)
-                        labels_defined.append(
-                            {
-                                "label": lbl_key,
-                                "kind": "equation",
-                                "number": eq_number,
-                                "title": f"式 ({eq_number})",
-                                "file": rel_file,
-                                "line": _line_number_at(text, em.end() + lm.start()) + line_offset,
-                                "chapter_id": ch_id,
-                                "chapter_num": ch_num,
-                                "chapter_title": ch_title,
-                                "section_title": sec_title,
-                            }
-                        )
-
             pos = env_end
+
+        reader_blocks = _reader_blocks(text)
+        for start, end, env, body in reader_blocks:
+            if env not in DISPLAY_ENVS and env != r"\[":
+                continue
+            count = 0
+            if env in DISPLAY_ENVS and not env.endswith("*"):
+                rows = re.split(r"\\\\(?:\[[^\]]*\])?", body) if env in ("align", "gather", "eqnarray") else [body]
+                count = sum(1 for row in rows if LABEL_RE.sub("", row).strip()
+                            and not re.search(r"\\(?:nonumber|notag)\b", row))
+            key = ch_num or 0
+            first = eq_counter_per_ch.get(key, 0) + 1
+            eq_counter_per_ch[key] = first - 1 + count
+            number = (f"{ch_num}-{first}" if ch_num is not None else str(total_equations + 1)) if count else None
+            doc_eq_count += count
+            total_equations += count
+            labels = []
+            body_start = end - len(body) - (2 if env == r"\[" else len(r"\end{" + env + "}"))
+            row_offset = 0
+            rows = re.split(r"(\\\\(?:\[[^\]]*\])?)", body) if env.rstrip("*") in ("align", "gather", "eqnarray") else [body]
+            numbered_rows = 0
+            for index, row in enumerate(rows):
+                if index % 2:
+                    row_offset += len(row)
+                    continue
+                numbered_row = count and LABEL_RE.sub("", row).strip() and not re.search(r"\\(?:nonumber|notag)\b", row)
+                if numbered_row:
+                    numbered_rows += 1
+                for lm in LABEL_RE.finditer(row):
+                    label = lm.group(1).strip()
+                    if not label:
+                        continue
+                    labels.append(label)
+                    label_pos = body_start + row_offset + lm.start()
+                    row_number = ""
+                    if numbered_row:
+                        row_number = (f"{ch_num}-{first + numbered_rows - 1}" if ch_num is not None
+                                      else str(total_equations - count + numbered_rows))
+                    labels_defined.append({
+                        "label": label, "kind": "equation", "number": row_number,
+                        "title": f"式 ({row_number})" if row_number else _section_at(label_pos),
+                        "file": rel_file, "line": _line_number_at(text, label_pos) + line_offset,
+                        "chapter_id": ch_id, "chapter_num": ch_num, "chapter_title": ch_title,
+                        "section_title": _section_at(label_pos),
+                    })
+                row_offset += len(row)
+            latex = LABEL_RE.sub("", body)
+            latex = re.sub(r"\\(?:nonumber|notag)\b", "", latex).strip()
+            latex = re.sub(r"\\upmu(?![A-Za-z])", lambda _m: r"\mu", latex)
+            if env in ("align", "align*", "eqnarray", "eqnarray*"):
+                latex = "\\begin{aligned}\n" + latex + "\n\\end{aligned}"
+            elif env in ("gather", "gather*", "multline", "multline*"):
+                latex = "\\begin{gathered}\n" + latex + "\n\\end{gathered}"
+            line = _line_number_at(text, start) + line_offset
+            equations.append({"id": f"eq:{rel_file}:{line}:{start}", "file": rel_file,
+                              "line": line, "end_line": _line_number_at(text, end - 1) + line_offset,
+                              "chapter_id": ch_id, "chapter_num": ch_num, "env": env,
+                              "numbered": bool(count), "number": number,
+                              "labels": labels, "latex": latex})
 
         # Collect non-environment labels (chapter / section / subsection / other)
         for lm in LABEL_RE.finditer(text):
             lpos = lm.start()
-            if any(s <= lpos < e for s, e in env_label_spans):
+            if any(s <= lpos < e for s, e, _, _ in reader_blocks):
                 continue
             lbl_key = lm.group(1).strip()
             if not lbl_key:
@@ -923,7 +1054,7 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
             elif low.startswith(("chap:", "ch:", "chapter:")) or (nearest_h and nearest_h["level"] == "chapter"):
                 kind = "chapter"
             elif low.startswith(("sec:", "subsec:", "ss:", "ssec:")) or (
-                nearest_h and nearest_h["level"] in ("section", "subsection", "subsubsection")
+                nearest_h and nearest_h["level"] in ("section", "subsection", "subsubsection", "paragraph")
             ):
                 kind = "section"
             else:
@@ -943,70 +1074,41 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
                 }
             )
 
-        # Build prose sentence index and paragraph records (for search & analytics)
-        prose_text_no_floats = text
-        for env in ("figure", "figure*", "table", "table*", "sidewaystable", "sidewaystable*", "equation", "equation*", "align", "align*", "gather", "gather*"):
-            prose_text_no_floats = re.sub(
-                r"\\begin\{" + re.escape(env) + r"\}.*?\\end\{" + re.escape(env) + r"\}",
-                lambda m: "\n" * m.group(0).count("\n"),
-                prose_text_no_floats,
-                flags=re.S,
-            )
+        # Lists and display blocks never appear a second time as prose.
+        prose_text_no_floats = _mask_reader_spans(text, [(a, b) for a, b, _, _ in reader_blocks])
+        sentence_text = prose_text_no_floats
+        doc_lists, prose_text_no_floats = _reader_lists(prose_text_no_floats, rel_file, ch_id, line_offset)
+        lists.extend(doc_lists)
+        # Heading commands (including titled paragraphs) are already in outline.
+        heading_spans = []
+        for match in HEADING_RE.finditer(prose_text_no_floats):
+            group = extract_braced(prose_text_no_floats, match.end() - 1)
+            if group:
+                heading_spans.append((match.start(), group[1]))
+        paragraph_text = _reader_layout(_mask_reader_spans(prose_text_no_floats, heading_spans))
+        boundary = re.compile(r"\0|\n\s*\n|\\(?:begin|end)\{[^}]*\}|\\[\[\]]")
+        pos = 0
+        for match in list(boundary.finditer(paragraph_text)) + [None]:
+            end = match.start() if match else len(paragraph_text)
+            chunk = paragraph_text[pos:end]
+            if chunk.strip():
+                start = pos + len(chunk) - len(chunk.lstrip())
+                last = pos + len(chunk.rstrip()) - 1
+                segments, p_clean, _ = _reader_inline(chunk)
+                p_metrics = _count_text_metrics(p_clean)
+                if p_clean and p_metrics["total_chars"]:
+                    paragraphs.append({"file": rel_file,
+                                       "line": _line_number_at(paragraph_text, start) + line_offset,
+                                       "end_line": _line_number_at(paragraph_text, last) + line_offset,
+                                       "chapter_id": ch_id, "chapter_num": ch_num,
+                                       "chapter_title": ch_title, "zone": zone,
+                                       "char_count": p_metrics["total_chars"],
+                                       "text": p_clean, "segments": segments})
+            if match:
+                pos = match.end()
 
-        # Collect blank-line separated paragraphs with line numbers
-        cur_para_lines: List[str] = []
-        cur_para_start = 1
-        all_lines = prose_text_no_floats.splitlines()
-        for idx_ln, raw_ln in enumerate(all_lines, start=1):
-            st_ln = raw_ln.strip()
-            is_break = (
-                not st_ln
-                or st_ln.startswith(r"\chapter")
-                or st_ln.startswith(r"\section")
-                or st_ln.startswith(r"\subsection")
-                or st_ln.startswith(r"\subsubsection")
-                or st_ln.startswith(r"\begin{")
-                or st_ln.startswith(r"\end{")
-            )
-            if is_break:
-                if cur_para_lines:
-                    p_clean = _clean_prose_text(" ".join(cur_para_lines))
-                    p_metrics = _count_text_metrics(p_clean)
-                    if p_metrics["total_chars"] >= 15:
-                        paragraphs.append(
-                            {
-                                "file": rel_file,
-                                "line": cur_para_start + line_offset,
-                                "chapter_id": ch_id,
-                                "chapter_num": ch_num,
-                                "chapter_title": ch_title,
-                                "zone": zone,
-                                "char_count": p_metrics["total_chars"],
-                                "text": p_clean,
-                            }
-                        )
-                    cur_para_lines = []
-                continue
-            if not cur_para_lines:
-                cur_para_start = idx_ln
-            cur_para_lines.append(st_ln)
-        if cur_para_lines:
-            p_clean = _clean_prose_text(" ".join(cur_para_lines))
-            p_metrics = _count_text_metrics(p_clean)
-            if p_metrics["total_chars"] >= 15:
-                paragraphs.append(
-                    {
-                        "file": rel_file,
-                        "line": cur_para_start + line_offset,
-                        "chapter_id": ch_id,
-                        "chapter_num": ch_num,
-                        "chapter_title": ch_title,
-                        "zone": zone,
-                        "char_count": p_metrics["total_chars"],
-                        "text": p_clean,
-                    }
-                )
-
+        # Retain the existing sentence normalization for search and analytics.
+        all_lines = sentence_text.replace("\0", " ").splitlines()
         for line_idx, raw_line in enumerate(all_lines, start=1):
             stripped = raw_line.strip()
             if not stripped or stripped.startswith(r"\chapter") or stripped.startswith(r"\section"):
@@ -1142,6 +1244,14 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
         },
         "prose_sentences": prose_sentences,
         "paragraphs": paragraphs,
+        "equations": equations,
+        "lists": lists,
+        "bib_map": {entry["key"]: {
+            **{key: entry[key] for key in ("key", "type", "title", "author", "year")},
+            "venue": next((entry[field] for field in
+                           ("journal", "booktitle", "publisher", "school", "institution") if entry.get(field)), ""),
+        } for entry in bib_entries},
+        "outline": outline,
         "cite_events": cite_events,
         "labels_defined": labels_defined,
         "ref_events": ref_events,
@@ -1179,7 +1289,9 @@ def search_thesis_numbers_and_text(
                             "chapter_id": tab["chapter_id"],
                             "chapter_title": tab["chapter_title"],
                             "file": tab["file"],
-                            "line": tab["line"],
+                            "line": tab["line"] + cell.get("line_offset", 0),
+                            "raw_latex": cell.get("raw"),
+                            "numbers": cell.get("numbers", []),
                             "row": cell["row"],
                             "col": cell["col"],
                             "is_header": cell["is_header"],
@@ -1202,6 +1314,7 @@ def search_thesis_numbers_and_text(
                         "chapter_num": sent["chapter_num"],
                         "chapter_title": sent["chapter_title"],
                         "text": sent["text"],
+                        "numbers": sent.get("numbers", []),
                     }
                 )
                 if len(prose_hits) >= limit:

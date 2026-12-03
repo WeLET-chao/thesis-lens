@@ -252,8 +252,9 @@ export interface FiguresResponse {
 }
 
 export interface TableSegment {
-  type: "text" | "math" | "bold" | "todo";
+  type: "text" | "math" | "bold" | "italic" | "code" | "todo" | "ref" | "eqref" | "cite";
   value: string;
+  target?: string;
 }
 
 export interface TableCell {
@@ -283,6 +284,7 @@ export interface TableItem {
   chapter_title: string;
   section_title: string;
   raw_latex: string;
+  notes?: { raw: string; segments: TableSegment[] }[];
   env: string | null;
   col_count: number;
   row_count: number;
@@ -318,9 +320,12 @@ export interface SearchTableHit {
   col: number;
   is_header: boolean;
   cell_text: string;
+  raw_latex?: string;
+  numbers?: string[];
 }
 
 export interface SearchProseHit {
+  numbers?: string[];
   file: string;
   line: number;
   chapter_id: string;
@@ -710,4 +715,122 @@ export interface AiAccessResponse {
     curate_review: AiAccessToolInfo[];
     paired_ui: AiAccessToolInfo[];
   };
+}
+
+export interface OutlineHeading {
+  level: "chapter" | "section" | "subsection" | "subsubsection" | "paragraph";
+  starred: boolean;
+  title: string;
+  file: string;
+  line: number;
+  chapter_id: string;
+  chapter_num: number | null;
+  zone: string;
+}
+
+export interface ReaderParagraph {
+  file: string;
+  line: number;
+  end_line: number;
+  chapter_id: string;
+  char_count: number;
+  text: string;
+  segments?: TableSegment[];
+}
+
+export interface ReaderEquation {
+  id: string;
+  file: string;
+  line: number;
+  end_line: number;
+  chapter_id: string;
+  chapter_num: number | null;
+  env: string;
+  numbered: boolean;
+  number: string | null;
+  labels: string[];
+  latex: string;
+}
+
+export interface ReaderListItem {
+  line: number;
+  end_line: number;
+  text: string;
+  segments: TableSegment[];
+}
+
+export interface ReaderListBlock {
+  id: string;
+  file: string;
+  line: number;
+  end_line: number;
+  chapter_id: string;
+  ordered: boolean;
+  items: ReaderListItem[];
+}
+
+export interface ReaderBibPreview {
+  key: string;
+  type: string;
+  title: string;
+  author: string;
+  year: number | null;
+  venue: string;
+}
+
+export interface ReaderPdfMeta {
+  available: boolean;
+  filename: string | null;
+  size_bytes: number;
+  mtime_ns: number;
+  page_count: number | null;
+  synctex_available: boolean;
+}
+
+export interface SyncTexBox {
+  page: number;
+  x: number;
+  y: number;
+  h: number;
+  v: number;
+  width: number;
+  height: number;
+}
+
+export interface SyncTexForwardResponse {
+  available: boolean;
+  page: number | null;
+  boxes: SyncTexBox[];
+}
+
+export interface SyncTexBackwardResponse {
+  available: boolean;
+  file: string | null;
+  line: number | null;
+  column: number | null;
+}
+
+export interface ReaderSourceResponse {
+  file: string;
+  line_count: number;
+  lines: string[];
+}
+
+export interface ReaderResponse {
+  chapters: {
+    id: string;
+    number: number | null;
+    title: string;
+    file: string;
+    zone: string;
+    char_count: number;
+  }[];
+  outline: OutlineHeading[];
+  paragraphs: ReaderParagraph[];
+  equations: ReaderEquation[];
+  lists: ReaderListBlock[];
+  bib_map: Record<string, ReaderBibPreview>;
+  pdf: ReaderPdfMeta;
+  revision: number;
+  updated_at: string;
 }

@@ -22,14 +22,24 @@ AI Agent + skills/thesis-lens/SKILL.md  ◀── POST /mcp or stdio ───�
 
 ---
 
-## Six Views / 六大功能视图
+## Workbench Views / 工作台视图
 
-1. **Overview（总览）**: Core scale metrics (characters, chapters, sections, figures, tables, numbered equations, BibTeX entries, pending macros), chapter character count vs `chapter_budgets` progress bars, figure/table/citation density, configurable `todo_macros` list (`\pendingdata`, `\todo`) with rendered context, and declarative read-only `external_checks`.
+1. **Overview（总览）** shows thesis metrics, chapter budgets, figure/table/citation density, configurable pending macros with rendered context, and external read-only checks. The displayed word count (`word_equiv`) is Chinese characters plus English words. The API also reports raw character counts and the separate Chinese and English counts per chapter.
 2. **Figures & Compare（图库与对比）**: Incremental `180 dpi` gallery thumbnails and `300 dpi` detail/compare renders via `pdftoppm`, `pdfinfo` physical dimensions (`pt`/`mm`) and aspect ratio, interactive **2–4 figure side-by-side compare workbench** with synchronized pan & zoom (`fit-width`, `fit-height`, `physical-scale`), bilingual `\bicaption`/`\caption`, in-text `\ref` contexts, `.py`/`.svg` source attribution, stale export detection, and orphan figure listing.
 3. **Tables & Numeric Search（表格与数值）**: Structured parser for `tabular`/`tabularx`/`tabulary`/`longtable` + `booktabs` + `\multicolumn`/`\multirow` + `siunitx` + KaTeX math rendering, honest `complex macro` fallback badge with Raw LaTeX toggle, **2-table side-by-side/stacked compare**, and unified numeric/metric search across both table cells and prose sentences.
 4. **Text & Word Cloud（文本与词云）**: Bilingual tokenization (`jieba` + auto-loaded `custom_dict_files`/`nomenclature.tex` with deterministic no-`jieba` fallback), scope switcher (full text / abstract / chapter), clickable word cloud linked to per-chapter bar chart and KWIC sentences, chapter TF-IDF distinctive terms, cross-chapter cosine similarity matrix, n-gram repetition detector, paragraph length histogram & long-paragraph flags, and acronym lifecycle diagnostics.
 5. **Citations & Evolution（引文与演化）**: BibTeX publication year distribution (recent 10-year default + full-range toggle), chapter-by-year recency matrix, top-reference × chapter citation heatmap, zero-citation redundant entries and undefined `\cite` key diagnostics, plus read-only `git log` evolution curves tracking character scale, figures, and tables across commits.
 6. **Reference Graph（引用图谱）**: Directed `\label` ↔ `\ref`/`\eqref`/`\autoref`/`\pageref` dependency graph across chapters, interactive SVG chapter-flow diagram with kind filters (`fig`/`tab`/`eq`/`sec`), node inspector showing incoming & outgoing reference contexts, and orphan-label / dangling-ref audit tables.
+7. **Rich Reader（章节精读）** renders source-linked headings, paragraphs, lists, figures, tables, citations and numbered display equations with KaTeX and common `siunitx` units. Follow cross-references inline and highlight a passage to save it to the checklist.
+8. **Pre-defense Self-check（答辩前自查）** surfaces deterministic findings from citation, figure, table, acronym, prose, chapter-budget and pending-macro data. Finding links lead to the corresponding view or source location.
+
+Open the **Command Palette** with `Ctrl+K`, `⌘K`, or `/` to find chapters, headings, figures, tables, and pending items. The **Checklist（审阅清单）** stores notes and highlights in the current browser, supports JSON import/export, and exports Markdown. The **AI Reviews** drawer reads and updates the external overlay. The **AI Access** dialog provides MCP connection details, the agent skill, and the tool list. The slate theme supports light, dark, and system preferences across the workbench.
+
+### PDF and LaTeX source split pane / 成稿与源码对照
+
+Compile the thesis with your existing LaTeX workflow and enable SyncTeX with `-synctex=1`. Place the compiled PDF and its `.synctex.gz` or `.synctex` sidecar beside the configured entrypoint, using the same basename. The reader serves these existing files.
+
+Use the split pane to view PDF.js or original LaTeX lines alongside the reader. Forward sync highlights the matching PDF area, and a PDF double click jumps back to the source location. Narrow layouts use view tabs. Wide layouts support a draggable divider and single-pane width presets. The rich text and source views remain available when a compiled PDF or SyncTeX sidecar is missing.
 
 ---
 
@@ -37,7 +47,8 @@ AI Agent + skills/thesis-lens/SKILL.md  ◀── POST /mcp or stdio ───�
 
 - Python `>= 3.9`
 - Poppler utilities (`pdftoppm`, `pdfinfo`) for PDF figure inspection and rendering
-- Node.js `>= 18` and `pnpm` (to build the frontend SPA in `web/`)
+- Node.js `22.13+` and `pnpm` to build the frontend SPA in `web/`
+- `synctex` on `PATH` for PDF-to-source and source-to-PDF synchronization
 - `git` (optional; enables the Git evolution curve when the target thesis is a Git repository)
 
 ---
@@ -86,7 +97,7 @@ project:
     - "todo"
   custom_dict_files:                    # Optional nomenclature.tex / terminology.md for NLP & acronyms
     - "thesis/contents/nomenclature.tex"
-  chapter_budgets:                      # Optional character budget bands per chapter file
+  chapter_budgets:                      # Optional Chinese character + English word budget per chapter file
     ch01_intro.tex:
       min_chars: 400
       max_chars: 1200
@@ -151,6 +162,11 @@ Or proxy stdio to an already running local workbench:
 |---|---|---|
 | `GET` | `/api/health` | Server health, version, revision, and read-only status |
 | `GET` | `/api/overview` | Project summary, curated chapters, budgets, densities, pending macros, and review summary |
+| `GET` | `/api/reader` | Chapter outline, source spans, rich blocks, bibliography previews, and PDF metadata |
+| `GET` / `HEAD` | `/api/reader/pdf` | Compiled PDF with byte ranges and ETag validation |
+| `GET` / `HEAD` | `/api/reader/source?file=...` | UTF-8 source lines for a relative `.tex` path under `tex_root` |
+| `GET` | `/api/reader/synctex/forward?file=...&line=...&col=...` | PDF page and rectangles for a source position |
+| `GET` | `/api/reader/synctex/backward?page=...&x=...&y=...` | Source file, line, and column for a PDF position |
 | `GET` | `/api/figures` | Parsed figures, physical dims, tags, compare presets, refs, source attributions, and orphan files |
 | `GET` | `/api/figures/image?asset_id=...&dpi=180\|300` | Cached PNG render or raster figure image |
 | `GET` | `/api/tables` | Parsed tables with spans, KaTeX segments, complex-macro flags, and raw LaTeX |
@@ -168,15 +184,20 @@ Or proxy stdio to an already running local workbench:
 | `POST` / `GET` / `DELETE` | `/mcp` | Streamable HTTP JSON-RPC 2.0 MCP endpoint |
 | `GET` | `/api/events` | Server-Sent Events stream (`ready`, `reload`, `overlay_updated`, `navigate`) |
 
+The PDF, source, and SyncTeX routes also accept `/api/pdf`, `/api/source`, and `/api/synctex/...`.
+
 ---
 
 ## Bundled Demo & Tests / 内置样例与测试
 
 `examples/demo_thesis/` is a fully synthetic bilingual (ZH+EN) multi-chapter LaTeX fixture containing vector PDF figures, a multi-panel figure, an orphan PDF, `.py`/`.svg` figure sources, `booktabs`/`\multicolumn`/`\multirow`/`siunitx` tables, equations, BibTeX entries, `nomenclature.tex`, and sample pending macros.
 
+GitHub Actions verifies the frozen frontend lockfile and SPA build, runs the full pytest suite, and runs the CLI demo with figure rendering and external checks.
+
 ```bash
 .venv/bin/pip install -e ".[dev,nlp]"
 .venv/bin/pytest -v tests/
+pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
 ```
 

@@ -1,12 +1,16 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { copyToClipboard, searchThesis } from "../api";
+import { clearRouteParams, readerHref, routeHref } from "../lib/router";
 import type { NavigateCommand, SearchResponse, TableItem, TablesResponse } from "../types";
+import { Icon } from "./Icon";
 import { MathText } from "./MathText";
+import { NoteButton } from "./NoteButton";
 
 interface TableViewProps {
   data: TablesResponse;
   navDirective?: NavigateCommand | null;
   onUiStateChange?: (state: { search_query: string; selected_table: string | null }) => void;
+  focusId?: string;
 }
 
 interface RenderedTableProps {
@@ -18,6 +22,7 @@ interface RenderedTableProps {
   compareDisabled: boolean;
   onToggleCompare: () => void;
   compact?: boolean;
+  flash?: boolean;
 }
 
 function TableCard({
@@ -29,6 +34,7 @@ function TableCard({
   compareDisabled,
   onToggleCompare,
   compact = false,
+  flash = false,
 }: RenderedTableProps) {
   const captionId = useId();
   const [copied, setCopied] = useState(false);
@@ -40,7 +46,10 @@ function TableCard({
   };
 
   return (
-    <article className={`panel table-card ${compareSelected ? "is-selected" : ""}`}>
+    <article
+      id={compact ? undefined : `table-${table.id}`}
+      className={`panel table-card ${compareSelected ? "is-selected" : ""} ${flash ? "is-flash" : ""}`}
+    >
       <div className="panel-header table-card-header">
         <div className="table-title-block">
           <div className="table-title-row">
@@ -59,9 +68,9 @@ function TableCard({
             {(table.open_review_count ?? 0) > 0 && (
               <span className="badge badge-err">审阅 {table.open_review_count}</span>
             )}
-            <span className="mono muted small">
+            <a className="mono muted xsmall loc-link" href={readerHref(table.file, table.line)} title="在精读器中定位">
               {table.file}:{table.line}
-            </span>
+            </a>
           </div>
           <div id={captionId} className="caption-zh">
             {table.caption_zh_segments?.length ? (
@@ -100,12 +109,23 @@ function TableCard({
               LaTeX
             </button>
           </div>
+          <NoteButton
+            compact
+            draft={{
+              id: `table:${table.id}`,
+              kind: "table",
+              title: `表 ${table.number} ${table.caption_zh || table.caption_en}`.trim(),
+              location: { file: table.file, line: table.line },
+              href: routeHref("tables", { focus: table.id }),
+            }}
+          />
           <button type="button" className="btn-ghost small mono" onClick={() => void handleCopyRef()}>
             {copied ? "已复制" : table.label ? "\\ref" : "位置"}
           </button>
           <button
             type="button"
             className={`btn-compare-toggle ${compareSelected ? "is-active" : ""}`}
+            aria-pressed={compareSelected}
             disabled={!compareSelected && compareDisabled}
             onClick={onToggleCompare}
           >
@@ -133,6 +153,7 @@ function TableCard({
                   <tr key={`h-${rIdx}`}>
                     {row.map((cell, cIdx) => (
                       <th
+                        scope={cell.colspan > 1 ? "colgroup" : "col"}
                         key={`hc-${rIdx}-${cIdx}`}
                         colSpan={cell.colspan > 1 ? cell.colspan : undefined}
                         rowSpan={cell.rowspan > 1 ? cell.rowspan : undefined}
@@ -165,16 +186,24 @@ function TableCard({
         </div>
       )}
 
+      {!showRaw && table.notes?.length ? (
+        <div className="table-notes small">
+          {table.notes.map((note, i) => <p key={i}><MathText segments={note.segments} /></p>)}
+        </div>
+      ) : null}
+
       {table.refs.length > 0 && (
         <details className="ref-details">
           <summary>正文引用 ({table.refs.length})</summary>
           <ul>
             {table.refs.map((r, i) => (
               <li key={`${r.file}-${r.line}-${i}`}>
-                <span className="mono muted small">
-                  {r.file}:{r.line}
-                </span>{" "}
-                {r.snippet}
+                <a className="ref-jump" href={readerHref(r.file, r.line)}>
+                  <span className="mono muted xsmall">
+                    {r.file}:{r.line}
+                  </span>
+                  <span>{r.snippet}</span>
+                </a>
               </li>
             ))}
           </ul>
@@ -184,8 +213,9 @@ function TableCard({
   );
 }
 
-export function TableView({ data, navDirective, onUiStateChange }: TableViewProps) {
+export function TableView({ data, navDirective, onUiStateChange, focusId }: TableViewProps) {
   const [chapterFilter, setChapterFilter] = useState("all");
+  const [flashId, setFlashId] = useState<string | null>(null);
   const [tableFilter, setTableFilter] = useState("");
   const [rawMap, setRawMap] = useState<Record<string, boolean>>({});
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -227,6 +257,25 @@ export function TableView({ data, navDirective, onUiStateChange }: TableViewProp
       return true;
     });
   }, [data.tables, chapterFilter, tableFilter]);
+
+  // Deep link (#/tables?focus=<id>): reveal, scroll and flash the table once.
+  useEffect(() => {
+    if (!focusId || !data.tables.some((t) => t.id === focusId)) return;
+    setChapterFilter("all");
+    setTableFilter("");
+    setFlashId(focusId);
+    const scroll = window.setTimeout(() => {
+      document.getElementById(`table-${focusId}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }, 40);
+    const clear = window.setTimeout(() => {
+      setFlashId(null);
+      clearRouteParams("tables");
+    }, 2200);
+    return () => {
+      window.clearTimeout(scroll);
+      window.clearTimeout(clear);
+    };
+  }, [focusId, data.tables]);
 
   const compareTables = useMemo(() => {
     const byId = new Map(data.tables.map((t) => [t.id, t]));
@@ -270,6 +319,7 @@ export function TableView({ data, navDirective, onUiStateChange }: TableViewProp
             void runGlobalSearch();
           }}
         >
+          <Icon name="search" size={16} className="search-lead" />
           <input
             type="search"
             aria-label="全书数值与指标检索"
@@ -327,10 +377,13 @@ export function TableView({ data, navDirective, onUiStateChange }: TableViewProp
                     <ul className="hit-list">
                       {searchResult.table_hits.map((h, i) => (
                         <li key={`${h.table_id}-${h.row}-${h.col}-${i}`} className="hit-item">
-                          <div className="mono small muted">
+                          <a className="mono xsmall muted" href={routeHref("tables", { focus: h.table_id })}>
                             表 {h.table_number} · R{h.row + 1}C{h.col + 1} · {h.file}:{h.line}
-                          </div>
+                          </a>
                           <div className="hit-text">{h.cell_text}</div>
+                          {h.raw_latex && h.numbers?.length ? (
+                            <details><summary>原始单元格</summary><code>{h.raw_latex}</code></details>
+                          ) : null}
                         </li>
                       ))}
                     </ul>
@@ -346,10 +399,10 @@ export function TableView({ data, navDirective, onUiStateChange }: TableViewProp
                     <ul className="hit-list">
                       {searchResult.prose_hits.map((h, i) => (
                         <li key={`${h.file}-${h.line}-${i}`} className="hit-item">
-                          <div className="mono small muted">
+                          <a className="mono xsmall muted" href={readerHref(h.file, h.line)}>
                             {h.chapter_num !== null ? `第${h.chapter_num}章 · ` : ""}
                             {h.file}:{h.line}
-                          </div>
+                          </a>
                           <div className="hit-text">{h.text}</div>
                         </li>
                       ))}
@@ -440,8 +493,8 @@ export function TableView({ data, navDirective, onUiStateChange }: TableViewProp
               key={`cmp-${tab.id}`}
               table={tab}
               highlight={searchResult?.query ?? ""}
-              showRaw={!!rawMap[tab.id]}
-              onToggleRaw={() => setRawMap((m) => ({ ...m, [tab.id]: !m[tab.id] }))}
+              showRaw={rawMap[tab.id] ?? tab.has_complex_macros}
+              onToggleRaw={() => setRawMap((m) => ({ ...m, [tab.id]: !(m[tab.id] ?? tab.has_complex_macros) }))}
               compareSelected={true}
               compareDisabled={false}
               onToggleCompare={() => toggleCompare(tab.id)}
@@ -457,11 +510,12 @@ export function TableView({ data, navDirective, onUiStateChange }: TableViewProp
             key={tab.id}
             table={tab}
             highlight={searchResult?.query ?? ""}
-            showRaw={!!rawMap[tab.id]}
-            onToggleRaw={() => setRawMap((m) => ({ ...m, [tab.id]: !m[tab.id] }))}
+            showRaw={rawMap[tab.id] ?? tab.has_complex_macros}
+            onToggleRaw={() => setRawMap((m) => ({ ...m, [tab.id]: !(m[tab.id] ?? tab.has_complex_macros) }))}
             compareSelected={compareIds.includes(tab.id)}
             compareDisabled={compareIds.length >= 2}
             onToggleCompare={() => toggleCompare(tab.id)}
+            flash={flashId === tab.id}
           />
         ))}
       </section>

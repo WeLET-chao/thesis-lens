@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { readerHref } from "../lib/router";
 import type { CitationsResponse, EvolutionResponse } from "../types";
 
 interface CitationEvolutionViewProps {
@@ -204,7 +205,7 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                   </button>
                 </div>
               )}
-              <span className="small muted">蓝=已引 · 灰=未引</span>
+              <span className="xsmall muted evo-legend"><i className="swatch swatch-accent" />已引用 <i className="swatch swatch-muted" />未引用</span>
             </div>
           </div>
           {displayedYears.length === 0 ? (
@@ -283,8 +284,8 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                               key={k}
                               className="num mono heat-cell"
                               style={{
-                                backgroundColor: v > 0 ? `rgba(34, 197, 94, ${alpha.toFixed(2)})` : undefined,
-                                color: "var(--text)",
+                                backgroundColor: v > 0 ? `color-mix(in srgb, var(--heat-2) ${Math.round(alpha * 100)}%, transparent)` : undefined,
+                                color: v / rowMax > 0.65 && v > 0 ? "var(--on-heat)" : "var(--text)",
                               }}
                             >
                               {v || "·"}
@@ -345,8 +346,8 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                           key={ch.id}
                           className="num mono heat-cell"
                           style={{
-                            backgroundColor: cnt > 0 ? `rgba(56, 189, 248, ${alpha.toFixed(2)})` : undefined,
-                            color: "var(--text)",
+                            backgroundColor: cnt > 0 ? `color-mix(in srgb, var(--heat) ${Math.round(alpha * 100)}%, transparent)` : undefined,
+                            color: cnt / maxHeatmapVal > 0.6 && cnt > 0 ? "var(--on-heat)" : "var(--text)",
                           }}
                         >
                           {cnt || "·"}
@@ -409,8 +410,12 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
                     <span className="badge badge-err mono">{mc.key}</span>
                     <span className="mono small muted">{mc.count} 处引用</span>
                   </div>
-                  <div className="mono small muted" style={{ marginTop: 4 }}>
-                    {mc.locations.map((l) => `${l.file}:${l.line}`).join(", ")}
+                  <div className="mono xsmall muted" style={{ marginTop: 4 }}>
+                    {mc.locations.map((l, k) => (
+                      <a key={k} className="loc-link" href={readerHref(l.file, l.line)}>
+                        {l.file}:{l.line}
+                      </a>
+                    ))}
                   </div>
                 </li>
               ))}
@@ -526,7 +531,7 @@ export function CitationEvolutionView({ citations, evolution }: CitationEvolutio
               <div className="evo-axis-row mono small muted">
                 <span>{evolution.first_date}</span>
                 {evoMetric === "assets" && (
-                  <span>蓝=图 ({commits[commits.length - 1].figure_count}) · 绿=表 ({commits[commits.length - 1].table_count})</span>
+                  <span className="evo-legend"><i className="swatch swatch-accent" />图 ({commits[commits.length - 1].figure_count}) <i className="swatch swatch-heat2" />表 ({commits[commits.length - 1].table_count})</span>
                 )}
                 <span>{evolution.last_date}</span>
               </div>

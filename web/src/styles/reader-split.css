@@ -1,0 +1,76 @@
+/* Split pane, PDF viewer, and LaTeX source styling. */
+.reader-split { min-inline-size: 0; }
+.reader-split-actions, .reader-right-toolbar, .pdf-toolbar, .reader-segment { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.reader-split-actions { margin-block-end: 10px; justify-content: space-between; }
+.reader-split button, .pdf-sync-pane button, .latex-source-pane button, .pdf-toolbar select, .pdf-toolbar input { font: inherit; color: var(--text); border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 5px 8px; }
+.reader-split button, .pdf-sync-pane button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; }
+.reader-split button:disabled, .pdf-sync-pane button:disabled { opacity: .45; cursor: default; }
+.reader-split :is(button, input, select, [role="separator"]):focus-visible, .pdf-sync-pane :is(button, input, select, [tabindex]):focus-visible, .latex-source-pane :is(button, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reader-split button[aria-pressed="true"], .pdf-sync-pane button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.reader-split-body { display: grid; grid-template-columns: minmax(0, min(calc(100% - 12px), var(--reader-single-w, 1080px))) 12px; align-items: start; min-inline-size: 0; }
+.reader-split.is-single-full .reader-split-body { grid-template-columns: minmax(0, 1fr) 12px; }
+.reader-split.is-open .reader-split-body { grid-template-columns: minmax(0, var(--reader-left, 52%)) 12px minmax(0, 1fr); }
+.reader-single-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.reader-single-handle { min-block-size: 280px; }
+.reader-split-left { min-inline-size: 0; }
+.reader-split-right { position: sticky; top: calc(var(--topbar-h, 60px) + 12px); height: calc(100vh - var(--topbar-h, 60px) - 24px); height: calc(100dvh - var(--topbar-h, 60px) - 24px); display: flex; flex-direction: column; min-inline-size: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
+.reader-split [hidden] { display: none !important; }
+.reader-split-handle { align-self: stretch; cursor: col-resize; touch-action: none; position: relative; min-block-size: 120px; }
+.reader-split-handle::after { content: ""; position: absolute; inset: 0 5px; background: var(--border); border-radius: 3px; }
+.reader-split-handle:hover::after, .reader-split-handle:focus-visible::after, .is-dragging .reader-split-handle::after { background: var(--accent); }
+.reader-split.is-dragging { cursor: col-resize; user-select: none; }
+.reader-right-toolbar { padding: 10px; border-block-end: 1px solid var(--border); }
+.reader-right-toolbar > button:last-child { margin-inline-start: auto; }
+.reader-follow { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.reader-follow input { accent-color: var(--accent); }
+.reader-right-content { flex: 1; min-block-size: 0; display: flex; flex-direction: column; }
+.reader-pane-message { padding: 24px; color: var(--text-muted); overflow-wrap: anywhere; }
+.pdf-sync-pane, .latex-source-pane { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; height: 100%; }
+.pdf-toolbar { padding: 8px; border-block-end: 1px solid var(--border); font-size: 12px; }
+.pdf-toolbar form { display: inline-flex; align-items: center; gap: 4px; }
+.pdf-toolbar input { inline-size: 4.5em; }
+.pdf-sync-status { color: var(--text-muted); font-size: 12px; padding: 5px 10px; overflow-wrap: anywhere; }
+.pdf-scroll-viewport { position: relative; flex: 1; min-block-size: 0; overflow: auto; background: var(--surface-3, var(--surface-2)); padding: 16px; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.pdf-page-sheet { position: relative; margin: 0 auto 18px; flex: none; background: white; box-shadow: var(--shadow); color-scheme: only light; }
+.pdf-page-surface { position: absolute; inset: 0; }
+.pdf-page-surface canvas { display: block; }
+.pdf-page-error { position: absolute; inset: 12px; color: #a12626; background: #fff; padding: 12px; overflow-wrap: anywhere; }
+.pdf-text-layer { color-scheme: only light; position: absolute; text-align: initial; inset: 0; overflow: clip; line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none; -webkit-text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: #000; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdf-text-layer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0 0; user-select: text; }
+.pdf-text-layer > :not(.markedContent), .pdf-text-layer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdf-text-layer .markedContent { display: contents; }
+.pdf-text-layer ::selection { background: rgb(50 120 230 / .3); }
+.is-click-sync .pdf-text-layer :is(span, br) { cursor: crosshair; }
+.pdf-sync-overlays { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+.synctex-highlight-box { position: absolute; box-sizing: border-box; background: rgb(245 170 32 / .25); border: 1.5px solid #d58a12; border-radius: 3px; animation: synctex-pulse 1s ease-out 2; }
+.synctex-ripple { position: absolute; inline-size: 18px; block-size: 18px; border: 2px solid #cb8410; border-radius: 50%; transform: translate(-50%, -50%); animation: synctex-ripple .8s ease-out forwards; }
+@keyframes synctex-pulse { 50% { background: rgb(245 170 32 / .48); box-shadow: 0 0 0 4px rgb(245 170 32 / .12); } }
+@keyframes synctex-ripple { to { transform: translate(-50%, -50%) scale(2.5); opacity: 0; } }
+.latex-source-pane { --latex-command: #235db0; --latex-env: #783c9e; --latex-math: #946113; --latex-arg: #25694e; --latex-comment: #71796c; background: var(--surface); color: var(--text); }
+.latex-file-label { padding: 10px; font-family: var(--mono); font-size: 12px; border-block-end: 1px solid var(--border); overflow-wrap: anywhere; }
+.latex-source-scroll { position: relative; flex: 1; min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-block: 10px; }
+.latex-line { display: flex; align-items: stretch; min-inline-size: max-content; font: 12px/1.85 var(--mono); }
+.latex-line code { display: block; white-space: pre; padding-inline: 12px 18px; font: inherit; flex: 1; }
+.latex-source-pane .latex-line-number { position: sticky; inset-inline-start: 0; flex: 0 0 4.5em; display: block; text-align: end; border: 0; border-radius: 0; padding: 0 10px; color: var(--text-muted); background: var(--surface); font: inherit; cursor: pointer; user-select: none; }
+.latex-line.is-active, .latex-line.is-active .latex-line-number { background: var(--mark-current); }
+.latex-line.is-active { box-shadow: inset 3px 0 var(--accent); animation: latex-pulse 1.2s ease-out; }
+@keyframes latex-pulse { from { box-shadow: inset 4px 0 var(--accent), inset 0 0 0 999px var(--accent-soft); } }
+.latex-comment { color: var(--latex-comment); font-style: italic; }
+.latex-command { color: var(--latex-command); }
+.latex-environment { color: var(--latex-env); }
+.latex-math { color: var(--latex-math); }
+.latex-argument { color: var(--latex-arg); }
+[data-theme="dark"] .latex-source-pane { --latex-command: #8ab4f8; --latex-env: #d7a4f2; --latex-math: #edc174; --latex-arg: #84c9aa; --latex-comment: #a1ac9d; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .latex-source-pane { --latex-command: #8ab4f8; --latex-env: #d7a4f2; --latex-math: #edc174; --latex-arg: #84c9aa; --latex-comment: #a1ac9d; }
+}
+@media (max-width: 1199px) {
+  .reader-split-body,
+  .reader-split.is-open .reader-split-body { grid-template-columns: minmax(0, 1fr); }
+  .reader-split-right { position: relative; top: auto; }
+  .reader-split-actions { align-items: start; }
+  .reader-segment { gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .synctex-highlight-box, .synctex-ripple, .latex-line.is-active { animation: none; }
+}

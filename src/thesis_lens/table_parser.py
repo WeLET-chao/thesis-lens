@@ -48,9 +48,22 @@ SI_UNIT_MAP = {
     r"\micro\ampere": "μA",
     r"\milli\ampere": "mA",
     r"\ampere": "A",
+    r"\milli\ohm": "mΩ",
     r"\kilo\ohm": "kΩ",
     r"\mega\ohm": "MΩ",
+    r"\giga\ohm": "GΩ",
     r"\ohm": "Ω",
+    r"\nano\henry": "nH",
+    r"\micro\henry": "μH",
+    r"\milli\henry": "mH",
+    r"\henry": "H",
+    r"\micro\siemens": "μS",
+    r"\milli\siemens": "mS",
+    r"\siemens": "S",
+    r"\kilo\byte": "kB",
+    r"\mega\byte": "MB",
+    r"\giga\byte": "GB",
+    r"\byte": "B",
     r"\decibel": "dB",
     r"\percent": "%",
     r"\celsius": "°C",
@@ -59,6 +72,15 @@ SI_UNIT_MAP = {
     r"\per": "/",
     r"\squared": "²",
     r"\cubed": "³",
+    r"\femto": "f",
+    r"\pico": "p",
+    r"\nano": "n",
+    r"\micro": "μ",
+    r"\milli": "m",
+    r"\centi": "c",
+    r"\kilo": "k",
+    r"\mega": "M",
+    r"\giga": "G",
 }
 
 SAFE_INLINE_MACROS = {
@@ -387,7 +409,7 @@ def _expand_col_spec(spec: str) -> List[str]:
     return aligns
 
 
-def _extract_tabular_block(raw_table: str) -> Optional[Tuple[str, str, str]]:
+def _extract_tabular_block(raw_table: str) -> Optional[Tuple[str, str, str, int, int]]:
     """Return (env_name, col_spec, inner_body) for the primary tabular-like environment."""
     m = re.search(r"\\begin\{(tabular\*?|tabularx|tabulary|longtable)\}", raw_table)
     if not m:
@@ -425,14 +447,15 @@ def _extract_tabular_block(raw_table: str) -> Optional[Tuple[str, str, str]]:
 
     col_grp = extract_braced(inner, cur)
     if col_grp is None:
-        return env_name, "", inner[cur:]
+        return env_name, "", inner[cur:], start_body + cur, end_pos
     col_spec, body_start = col_grp
-    return env_name, col_spec, inner[body_start:]
+    return env_name, col_spec, inner[body_start:], start_body + body_start, end_pos
 
 
-def _split_top_level_rows(body: str) -> List[str]:
+def _split_top_level_rows(body: str) -> List[Tuple[int, str]]:
     """Split tabular body on top-level \\\\ (outside braces and nested envs)."""
-    rows: List[str] = []
+    rows: List[Tuple[int, str]] = []
+    start = 0
     buf: List[str] = []
     brace_depth = 0
     env_depth = 0
@@ -442,7 +465,7 @@ def _split_top_level_rows(body: str) -> List[str]:
         ch = body[i]
         if ch == "\\":
             if i + 1 < n and body[i + 1] == "\\" and brace_depth == 0 and env_depth == 0:
-                rows.append("".join(buf))
+                rows.append((start, "".join(buf)))
                 buf = []
                 i += 2
                 # Skip optional * and [spacing]
@@ -451,6 +474,7 @@ def _split_top_level_rows(body: str) -> List[str]:
                 opt = extract_bracket(body, i)
                 if opt is not None:
                     i = opt[1]
+                start = i
                 continue
             if body.startswith(r"\begin{", i):
                 env_depth += 1
@@ -472,9 +496,9 @@ def _split_top_level_rows(body: str) -> List[str]:
             brace_depth = max(0, brace_depth - 1)
         buf.append(ch)
         i += 1
-    tail = "".join(buf).strip()
-    if tail:
-        rows.append(tail)
+    tail = "".join(buf)
+    if tail.strip():
+        rows.append((start, tail))
     return rows
 
 
@@ -616,7 +640,7 @@ def _parse_cell_span(raw_cell: str) -> Tuple[int, int, Optional[str], str]:
 def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[str]]:
     """Convert inline LaTeX cell/caption text into KaTeX-ready segments + plain text + complex notes."""
     notes: List[str] = []
-    s = raw.strip()
+    s = re.sub(r"\\allowbreak\b(?:\{\})?", "", raw.strip())
 
     if COMPLEX_ENV_RE.search(s):
         notes.append("nested environment inside cell")
@@ -630,8 +654,15 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
     )
 
     # Normalize siunitx macros first
-    s = _replace_macro_calls(s, "SI", 2, lambda a: f"{a[0].strip()} {_format_si_unit(a[1])}")
-    s = _replace_macro_calls(s, "qty", 2, lambda a: f"{a[0].strip()} {_format_si_unit(a[1])}")
+    def _join_si(val: str, unit_raw: str) -> str:
+        u = _format_si_unit(unit_raw)
+        return f"{val.strip()}{u}" if u == "%" else f"{val.strip()} {u}"
+
+    s = _replace_macro_calls(s, "SIlist", 2, lambda a: "、".join(
+        _join_si(n, a[1]) for n in a[0].split(";")
+    ))
+    s = _replace_macro_calls(s, "SI", 2, lambda a: _join_si(a[0], a[1]))
+    s = _replace_macro_calls(s, "qty", 2, lambda a: _join_si(a[0], a[1]))
     s = _replace_macro_calls(s, "num", 1, lambda a: a[0].strip())
     s = _replace_macro_calls(s, "si", 1, lambda a: _format_si_unit(a[0]))
     s = _replace_macro_calls(s, "unit", 1, lambda a: _format_si_unit(a[0]))
@@ -642,13 +673,6 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
     s = _replace_macro_calls(s, "shortstack", 1, lambda a: a[0].replace(r"\\", "\n"))
     s = _replace_macro_calls(s, "textcolor", 2, lambda a: a[1])
     s = _replace_macro_calls(s, "underline", 1, lambda a: a[0])
-    s = _replace_macro_calls(s, "cite", 1, lambda a: f"[{a[0]}]")
-    s = _replace_macro_calls(s, "citep", 1, lambda a: f"[{a[0]}]")
-    s = _replace_macro_calls(s, "citet", 1, lambda a: f"[{a[0]}]")
-    s = _replace_macro_calls(s, "parencite", 1, lambda a: f"[{a[0]}]")
-    s = _replace_macro_calls(s, "textcite", 1, lambda a: f"[{a[0]}]")
-    s = _replace_macro_calls(s, "supercite", 1, lambda a: f"[{a[0]}]")
-
     # Detect unknown argument-taking macros outside math mode
     math_stripped = re.sub(r"\$[^$]*\$", " ", s)
     for m in re.finditer(r"\\([A-Za-z]+)\s*\{", math_stripped):
@@ -689,44 +713,78 @@ def normalize_latex_inline(raw: str) -> Tuple[List[Dict[str, str]], str, List[st
         for macro, sym in MATH_SYMBOL_PLAIN_MAP:
             t = re.sub(re.escape(macro) + r"(?![A-Za-z])", lambda _m, rep=sym: rep, t)
         t = t.replace(r"\newline", "\n").replace(r"\\", "\n")
-        t = t.replace("~", " ").replace("--", "–").replace("---", "—")
+        t = t.replace("~", " ").replace("---", "—").replace("--", "–")
         t = re.sub(r"(\d)\s+%", r"\1%", t)
         t = re.sub(r"[ \t]+", " ", t)
         return t
 
-    token_re = re.compile(r"(\$(?:\\.|[^$])+\$|\\\((?:\\.|[^)])+\\\))")
+    # Balanced arguments keep nested groups and escaped delimiters intact.
+    token_re = re.compile(
+        r"(?<!\\)\$(?:\\.|[^$\\])*\$|\\\((?:\\.|[^\\])*?\\\)"
+        r"|\\(eqref|autoref|cref|ref|citep|citet|parencite|textcite|supercite|cite|"
+        r"pendingdata|todo|TODO|textbf|textit|emph|texttt)(?![A-Za-z])\*?"
+    )
+    styles = {"textbf": "bold", "textit": "italic", "emph": "italic", "texttt": "code"}
     last = 0
-    for m in token_re.finditer(s):
-        if m.start() > last:
-            txt_raw = s[last : m.start()]
-            is_pending = r"\pendingdata" in txt_raw or r"\todo" in txt_raw
-            is_bold = r"\textbf" in txt_raw or r"\bfseries" in txt_raw
-            cleaned = _clean_text(txt_raw)
-            if cleaned:
-                seg_type = "todo" if is_pending else ("bold" if is_bold else "text")
-                segments.append({"type": seg_type, "value": cleaned})
-                plain_parts.append(cleaned)
-        expr = m.group(1)
-        if expr.startswith("$") and expr.endswith("$"):
-            inner_math = expr[1:-1].strip()
-        else:
-            inner_math = expr[2:-2].strip()
-        if inner_math:
-            # Normalize KaTeX-unsafe \upmu -> \mu in math segment while preserving LaTeX
-            katex_math = re.sub(r"\\upmu(?![A-Za-z])", lambda _m: r"\mu", inner_math)
-            segments.append({"type": "math", "value": katex_math})
-            plain_parts.append(_math_to_plain(inner_math))
-        last = m.end()
+    pos = 0
 
-    if last < len(s):
-        txt_raw = s[last:]
-        is_pending = r"\pendingdata" in txt_raw or r"\todo" in txt_raw
-        is_bold = r"\textbf" in txt_raw or r"\bfseries" in txt_raw
-        cleaned = _clean_text(txt_raw)
+    def append_text(chunk: str) -> None:
+        cleaned = _clean_text(chunk)
         if cleaned:
-            seg_type = "todo" if is_pending else ("bold" if is_bold else "text")
-            segments.append({"type": seg_type, "value": cleaned})
+            segments.append({"type": "text", "value": cleaned})
             plain_parts.append(cleaned)
+
+    while True:
+        m = token_re.search(s, pos)
+        if m is None:
+            break
+        cmd = m.group(1)
+        if cmd is None:
+            append_text(s[last:m.start()])
+            expr = m.group(0)
+            inner = (expr[1:-1] if expr.startswith("$") else expr[2:-2]).strip()
+            if inner:
+                math_val = re.sub(r"\\upmu(?![A-Za-z])", lambda _m: r"\mu", inner)
+                math_val = re.sub(r"(?<!\\)%", r"\\%", math_val)
+                segments.append({"type": "math", "value": math_val})
+                plain_parts.append(_math_to_plain(inner))
+            last = pos = m.end()
+            continue
+        cur = m.end()
+        while True:
+            opt = extract_bracket(s, cur)
+            if opt is None:
+                break
+            cur = opt[1]
+        arg = extract_braced(s, cur)
+        if arg is None:
+            pos = m.end()
+            continue
+        append_text(s[last:m.start()])
+        inner, end = arg
+        if cmd in ("eqref", "ref", "autoref", "cref"):
+            value = inner.strip()
+            kind = "eqref" if cmd == "eqref" else "ref"
+            segments.append({"type": kind, "value": value, "target": value})
+            plain_parts.append(f"({value})" if kind == "eqref" else f"#{value}")
+        elif "cite" in cmd:
+            value = ", ".join(k.strip() for k in inner.split(",") if k.strip())
+            segments.append({"type": "cite", "value": value, "target": value})
+            plain_parts.append(f"[{value}]")
+        else:
+            inner_segments, value, inner_notes = normalize_latex_inline(inner)
+            notes.extend(inner_notes)
+            if cmd in styles:
+                # The flat contract cannot nest styles; retain inner semantic tokens.
+                for segment in inner_segments:
+                    segments.append({**segment, "type": styles[cmd]} if segment["type"] == "text" else segment)
+                plain_parts.append(value)
+            else:
+                segments.append({"type": "todo", "value": value})
+                marker = "PENDING" if cmd == "pendingdata" else "TODO"
+                plain_parts.append(f"[{marker}: {value}]")
+        last = pos = end
+    append_text(s[last:])
 
     plain = re.sub(r"[ \t]+", " ", " ".join(p.strip() for p in plain_parts if p.strip())).strip()
     plain = re.sub(r"(\d)\s+%", r"\1%", plain)
@@ -760,7 +818,7 @@ def parse_latex_table(raw_table: str) -> Dict[str, Any]:
             "plain_cells": [],
         }
 
-    env_name, col_spec, body = extracted
+    env_name, col_spec, body, body_start, body_end = extracted
     col_aligns = _expand_col_spec(col_spec)
     raw_rows = _split_top_level_rows(body)
 
@@ -769,7 +827,7 @@ def parse_latex_table(raw_table: str) -> Dict[str, Any]:
     first_midrule_idx: Optional[int] = None
     first_interior_hline_idx: Optional[int] = None
 
-    for chunk in raw_rows:
+    for row_offset, chunk in raw_rows:
         cleaned_row, rules = _strip_row_rules(chunk)
         has_midrule = "midrule" in rules or "endhead" in rules or "endfirsthead" in rules
         has_hline = "hline" in rules
@@ -782,6 +840,9 @@ def parse_latex_table(raw_table: str) -> Dict[str, Any]:
         if not cleaned_row:
             continue
 
+        first_text = cleaned_row.splitlines()[0]
+        position = row_offset + max(0, chunk.find(first_text))
+        line_offset = raw_table.count("\n", 0, body_start + position)
         raw_cells = _split_top_level_cells(cleaned_row)
         row_cells: List[Dict[str, Any]] = []
         col_cursor = 0
@@ -802,6 +863,7 @@ def parse_latex_table(raw_table: str) -> Dict[str, Any]:
                     "plain": plain,
                     "segments": segments,
                     "numbers": extract_numeric_tokens(plain),
+                    "line_offset": line_offset,
                 }
             )
             col_cursor += colspan
@@ -858,6 +920,9 @@ def parse_latex_table(raw_table: str) -> Dict[str, Any]:
             if cell["plain"]:
                 plain_cells.append(
                     {
+                        "raw": cell["raw"],
+                        "numbers": cell["numbers"],
+                        "line_offset": cell["line_offset"],
                         "row": r_i,
                         "col": cell["col_index"],
                         "is_header": r_i < split_at,
@@ -865,7 +930,18 @@ def parse_latex_table(raw_table: str) -> Dict[str, Any]:
                     }
                 )
 
+    notes = []
+    trailing = raw_table[body_end:]
+    for match in re.finditer(r"\\parbox(?![A-Za-z])", trailing):
+        optional = extract_bracket(trailing, match.end())
+        width = extract_braced(trailing, optional[1] if optional else match.end())
+        if width:
+            note = extract_braced(trailing, width[1])
+            if note:
+                segments, _, _ = normalize_latex_inline(note[0])
+                notes.append({"raw": note[0].strip(), "segments": segments})
     return {
+        "notes": notes,
         "env": env_name,
         "col_count": col_count,
         "col_aligns": col_aligns,

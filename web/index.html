@@ -4,17 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232c4a9a'/%3E%3Cpath d='M5 7.5c1.6-.8 4-1 7 .4 3-1.4 5.4-1.2 7-.4V18c-1.6-.8-4-1-7 .4-3-1.4-5.4-1.2-7-.4z' fill='none' stroke='white' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
     <title>thesis-lens</title>
     <script>
-      (() => {
-        try {
-          const saved = localStorage.getItem("thesis-lens-theme");
-          const theme = saved === "light" || saved === "dark" ? saved : "dark";
-          document.documentElement.dataset.theme = theme;
-          const meta = document.querySelector('meta[name="color-scheme"]');
-          if (meta) meta.setAttribute("content", theme);
-        } catch {}
-      })();
+      // Apply the stored theme before first paint to avoid a light flash.
+      try {
+        const saved = localStorage.getItem("thesis-lens:theme");
+        const pref = saved ? JSON.parse(saved) : localStorage.getItem("thesis-lens-theme");
+        const theme = pref === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+          : pref === "light" ? "light" : "dark";
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="color-scheme"]').content = theme;
+      } catch (e) {}
     </script>
   </head>
   <body>

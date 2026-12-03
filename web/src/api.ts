@@ -11,6 +11,10 @@ import type {
   ReviewItem,
   ReviewStatus,
   ReviewsResponse,
+  ReaderResponse,
+  ReaderSourceResponse,
+  SyncTexBackwardResponse,
+  SyncTexForwardResponse,
   SearchResponse,
   TablesResponse,
 } from "./types";
@@ -46,6 +50,10 @@ export function fetchAnalytics(scope = "all"): Promise<AnalyticsResponse> {
 export function fetchKwic(word: string, scope = "all"): Promise<KwicResponse> {
   const params = new URLSearchParams({ word, scope });
   return fetchJson<KwicResponse>(`/api/kwic?${params.toString()}`);
+}
+
+export function fetchReader(): Promise<ReaderResponse> {
+  return fetchJson<ReaderResponse>("/api/reader");
 }
 
 export function fetchCitations(): Promise<CitationsResponse> {
@@ -105,6 +113,24 @@ export function searchThesis(
 
 export function figureImageUrl(assetId: string, dpi: 180 | 300 = 180, rev = 0): string {
   return `/api/figures/image?asset_id=${encodeURIComponent(assetId)}&dpi=${dpi}&r=${rev}`;
+}
+
+export function readerPdfUrl(rev = 0, mtimeNs = 0): string {
+  return `/api/reader/pdf?r=${rev}&m=${mtimeNs}`;
+}
+
+export function fetchReaderSource(file: string): Promise<ReaderSourceResponse> {
+  return fetchJson<ReaderSourceResponse>(`/api/reader/source?file=${encodeURIComponent(file)}`);
+}
+
+export function fetchSyncTexForward(file: string, line: number, col = 1): Promise<SyncTexForwardResponse> {
+  const params = new URLSearchParams({ file, line: String(line), col: String(col) });
+  return fetchJson<SyncTexForwardResponse>(`/api/reader/synctex/forward?${params.toString()}`);
+}
+
+export function fetchSyncTexBackward(page: number, x: number, y: number): Promise<SyncTexBackwardResponse> {
+  const params = new URLSearchParams({ page: String(page), x: x.toFixed(2), y: y.toFixed(2) });
+  return fetchJson<SyncTexBackwardResponse>(`/api/reader/synctex/backward?${params.toString()}`);
 }
 
 export async function copyToClipboard(text: string): Promise<void> {
