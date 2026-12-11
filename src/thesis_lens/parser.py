@@ -255,6 +255,52 @@ def parse_bibtex_file(path: Path) -> List[Dict[str, Any]]:
     return entries
 
 
+_BBL_ENTRY_RE = re.compile(r"\\entry\{([^{}]+)\}\{[^{}]*\}")
+_BBL_BIBITEM_RE = re.compile(r"\\bibitem\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{([^{}]+)\}")
+
+
+def parse_bbl_order(path: Path) -> List[str]:
+    """Return cite keys in printed-bibliography order from a biblatex or BibTeX .bbl file.
+
+    biblatex: ``\\entry{key}{type}`` inside the first ``\\datalist[entry]`` of each
+    ``\\refsection`` (numbered from 1 in order of appearance). BibTeX:
+    ``\\bibitem[opt]{key}`` in order. Duplicate keys keep their first position.
+    """
+    if not path.is_file():
+        return []
+    text = strip_latex_comments_preserve_lines(path.read_text(encoding="utf-8", errors="ignore"))
+    keys: List[str] = []
+    seen: Set[str] = set()
+    if "\\entry{" in text:
+        # Only the first data list carries the default (printed) sort order.
+        start = text.find("\\datalist[entry]")
+        if start >= 0:
+            nxt = text.find("\\datalist[", start + 1)
+            scope = text[start: nxt if nxt > 0 else len(text)]
+        else:
+            scope = text
+        matches = [m.group(1).strip() for m in _BBL_ENTRY_RE.finditer(scope)]
+    else:
+        matches = [m.group(1).strip() for m in _BBL_BIBITEM_RE.finditer(text)]
+    for key in matches:
+        if key and key not in seen:
+            seen.add(key)
+            keys.append(key)
+    return keys
+
+
+def assign_cite_numbers(bbl_keys: List[str], cite_events: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Number keys as the compiled bibliography does; append unseen cited keys by first citation."""
+    numbers: Dict[str, int] = {}
+    for key in bbl_keys:
+        numbers.setdefault(key, len(numbers) + 1)
+    for event in cite_events:
+        key = event.get("key")
+        if key and key not in numbers:
+            numbers[key] = len(numbers) + 1
+    return numbers
+
+
 def _extract_subcaptions(fig_body: str, num_images: int) -> List[str]:
     """Best-effort extraction of subfigure captions (\\subfloat, subfigure env, or minipage \\centerline)."""
     caps: List[str] = []
@@ -1194,6 +1240,11 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
     # Orphan figures
     orphans = asset_manager.find_orphan_figures(referenced_fig_paths, graphics_paths)
 
+    # Citation numbers: printed order from main.bbl when present, else first-citation order.
+    bbl_path = main_path.with_suffix(".bbl")
+    bbl_keys = parse_bbl_order(bbl_path)
+    cite_numbers = assign_cite_numbers(bbl_keys, cite_events)
+
     # Bib summary
     defined_bib_keys = {e["key"] for e in bib_entries}
     uncited_keys = sorted(defined_bib_keys - all_cited_keys)
@@ -1250,12 +1301,13 @@ def parse_thesis(config: ThesisConfig, asset_manager: AssetManager) -> Dict[str,
             **{key: entry[key] for key in ("key", "type", "title", "author", "year")},
             "venue": next((entry[field] for field in
                            ("journal", "booktitle", "publisher", "school", "institution") if entry.get(field)), ""),
+            "cite_number": cite_numbers.get(entry["key"]),
         } for entry in bib_entries},
         "outline": outline,
         "cite_events": cite_events,
         "labels_defined": labels_defined,
         "ref_events": ref_events,
-        "watched_files": [str(p) for p in visited_tex + bib_files],
+        "watched_files": [str(p) for p in visited_tex + bib_files + ([bbl_path] if bbl_keys else [])],
         "graphics_paths": [str(p) for p in graphics_paths],
     }
 

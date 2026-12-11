@@ -28,6 +28,10 @@ const PATHS: Record<string, string> = {
   lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   up: "M6 15l6-6 6 6",
   down: "M6 9l6 6 6-6",
+  sidebar: "M4 5h16v14H4zM9.5 5v14M6 8.5h1.5M6 11h1.5",
+  typography: "M3.5 18.5L8 6l4.5 12.5M5.2 14h5.6M14 18.5l3.25-8.5 3.25 8.5M15.2 15.5h4.1",
+  code: "M9 8l-4 4 4 4M15 8l4 4-4 4",
+  pdf: "M7 3.5h7l4.5 4.5v12.5H7zM14 3.5V8h4.5M9.5 13h6M9.5 16.5h4",
 };
 
 export type IconName = keyof typeof PATHS;

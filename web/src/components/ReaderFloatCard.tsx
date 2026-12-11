@@ -11,7 +11,7 @@ import "../styles/reader-rich.css";
 export type ReaderFloatCardProps = (
   | { kind: "figure"; figure: FigureItem; revision: number }
   | { kind: "table"; table: TableItem }
-) & { defaultExpanded?: boolean; flash?: boolean; onSyncRight?: (line: number) => void };
+) & { defaultExpanded?: boolean; flash?: boolean; onSyncRight?: (line: number) => void; onDoubleClick?: (event: React.MouseEvent<HTMLElement>) => void };
 
 type FigureAsset = FigureItem["assets"][number];
 
@@ -70,42 +70,53 @@ export function ReaderFloatCard(props: ReaderFloatCardProps) {
   const label = props.kind === "figure" ? "图" : "表";
   const asset = props.kind === "figure" ? props.figure.assets.find((a) => a.exists) : undefined;
   const href = routeHref(props.kind === "figure" ? "figures" : "tables", { focus: item.id });
-  return <figure className={`reader-float-card is-${props.kind} ${expanded ? "is-expanded" : ""} ${props.flash ? "is-flash" : ""}`} data-line={item.line}>
-    <figcaption className="reader-float-head">
-      {!expanded && <button type="button" className="reader-float-thumbnail" aria-label={`原地展开${label} ${item.number}`} aria-expanded={false} aria-controls={contentId} onClick={() => setExpanded(true)}>
-        {props.kind === "figure" ? asset
-          ? <img src={figureImageUrl(asset.asset_id, 180, props.revision)} alt="" loading="lazy" />
-          : <span>图像缺失</span>
-          : <span><Icon name="table" size={22} />{props.table.row_count}×{props.table.col_count}</span>}
-      </button>}
-      <div className="reader-float-caption">
-        <div className="reader-float-kicker">{label} {item.number} · {props.kind === "table" ? `${props.table.row_count}×${props.table.col_count} · ` : ""}L{item.line} · {item.ref_count} 处引用</div>
-        {item.caption_zh && <div lang="zh-CN"><MathText segments={item.caption_zh_segments ?? [{ type: "text", value: item.caption_zh }]} /></div>}
-        {item.caption_en && <div lang="en" className="reader-caption-en"><MathText segments={item.caption_en_segments ?? [{ type: "text", value: item.caption_en }]} /></div>}
-        <div className="reader-float-actions">
-          <button type="button" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(!expanded)}><Icon name={expanded ? "up" : "down"} size={14} />{expanded ? "收起" : "原地展开"}</button>
-          {props.onSyncRight && <button type="button" onClick={() => props.onSyncRight?.(item.line)}><Icon name="locate" size={14} />右侧定位</button>}
-          <a href={href}>{props.kind === "figure" ? "查看大图" : "查看表格"}<Icon name="arrow" size={14} /></a>
-          <NoteButton compact draft={{ id: `${props.kind}:${item.id}`, kind: props.kind, title: `${label} ${item.number} ${item.caption_zh || item.caption_en}`.trim(), location: { file: item.file, line: item.line }, href }} />
-        </div>
+  const meta = [
+    props.kind === "table" ? `${props.table.row_count}×${props.table.col_count}` : "",
+    `L${item.line}`,
+    item.ref_count ? `引用 ${item.ref_count}` : "未被引用",
+  ].filter(Boolean).join(" · ");
+  const expandedContent = <div id={contentId} hidden={!expanded} className="reader-float-expanded">
+    {expanded && (props.kind === "figure" ? <div className={props.figure.is_multi_image ? "reader-subfig-grid" : "reader-single-figure"}>
+      {props.figure.assets.length === 0 && <p className="reader-rich-warning">图像缺失</p>}
+      {props.figure.assets.map((image) => <figure key={`${image.asset_id}:${image.index}`}>
+        {image.exists ? <button type="button" className="reader-image-open" onClick={() => setLightbox(image)} aria-label={`查看大图：图 ${item.number} ${image.subcaption || image.filename}`}>
+          <img src={figureImageUrl(image.asset_id, 300, props.revision)} alt={image.subcaption || item.caption_zh || item.caption_en || image.filename} loading="lazy" />
+        </button> : <p className="reader-rich-warning">图像缺失：{image.filename}</p>}
+        {image.subcaption && <figcaption>{image.subcaption}</figcaption>}
+      </figure>)}
+    </div> : <>
+      <ReaderBooktabs table={props.table} />
+      {!!props.table.notes?.length && <div className="reader-table-notes">{props.table.notes.map((note, i) => <p key={i}><MathText segments={note.segments} /></p>)}</div>}
+      {props.table.has_complex_macros && <p className="reader-rich-warning">表格包含复杂宏，可核对原始 LaTeX。</p>}
+      <details className="reader-table-source"><summary>查看原始 LaTeX</summary><pre>{props.table.raw_latex}</pre></details>
+    </>)}
+  </div>;
+  const caption = <figcaption className="reader-float-head">
+    {!expanded && <button type="button" className="reader-float-thumbnail" aria-label={`原地展开${label} ${item.number}`} aria-expanded={false} aria-controls={contentId} onClick={() => setExpanded(true)}>
+      {props.kind === "figure" ? asset
+        ? <img src={figureImageUrl(asset.asset_id, 180, props.revision)} alt="" loading="lazy" />
+        : <span>图像缺失</span>
+        : <span><Icon name="table" size={18} />{props.table.row_count}×{props.table.col_count}</span>}
+    </button>}
+    <div className="reader-float-caption">
+      <p className="reader-float-title" lang="zh-CN">
+        <span className="reader-float-label">{label}&nbsp;{item.number}</span>
+        {item.caption_zh && <MathText segments={item.caption_zh_segments ?? [{ type: "text", value: item.caption_zh }]} />}
+      </p>
+      {item.caption_en && <p lang="en" className="reader-caption-en"><MathText segments={item.caption_en_segments ?? [{ type: "text", value: item.caption_en }]} /></p>}
+      <div className="reader-float-actions">
+        <button type="button" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(!expanded)}><Icon name={expanded ? "up" : "down"} size={13} />{expanded ? "收起" : "展开"}</button>
+        {props.onSyncRight && <button type="button" onClick={() => props.onSyncRight?.(item.line)} title="在右侧 PDF / 源码中定位" aria-label="右侧定位"><Icon name="locate" size={13} /></button>}
+        <a href={href}>{props.kind === "figure" ? "图库" : "表库"}<Icon name="arrow" size={13} /></a>
+        <NoteButton compact draft={{ id: `${props.kind}:${item.id}`, kind: props.kind, title: `${label} ${item.number} ${item.caption_zh || item.caption_en}`.trim(), location: { file: item.file, line: item.line }, href }} />
+        <span className="reader-float-meta">{meta}</span>
       </div>
-    </figcaption>
-    <div id={contentId} hidden={!expanded} className="reader-float-expanded">
-      {expanded && (props.kind === "figure" ? <div className={props.figure.is_multi_image ? "reader-subfig-grid" : "reader-single-figure"}>
-        {props.figure.assets.length === 0 && <p className="reader-rich-warning">图像缺失</p>}
-        {props.figure.assets.map((image) => <figure key={`${image.asset_id}:${image.index}`}>
-          {image.exists ? <button type="button" className="reader-image-open" onClick={() => setLightbox(image)} aria-label={`查看大图：图 ${item.number} ${image.subcaption || image.filename}`}>
-            <img src={figureImageUrl(image.asset_id, 300, props.revision)} alt={image.subcaption || item.caption_zh || item.caption_en || image.filename} loading="lazy" />
-          </button> : <p className="reader-rich-warning">图像缺失：{image.filename}</p>}
-          {image.subcaption && <figcaption>{image.subcaption}</figcaption>}
-        </figure>)}
-      </div> : <>
-        <ReaderBooktabs table={props.table} />
-        {!!props.table.notes?.length && <div className="reader-table-notes">{props.table.notes.map((note, i) => <p key={i}><MathText segments={note.segments} /></p>)}</div>}
-        {props.table.has_complex_macros && <p className="reader-rich-warning">表格包含复杂宏，可核对原始 LaTeX。</p>}
-        <details className="reader-table-source"><summary>查看原始 LaTeX</summary><pre>{props.table.raw_latex}</pre></details>
-      </>)}
     </div>
+  </figcaption>;
+  // Paper convention: figure captions sit below the figure, table captions above the table.
+  return <figure className={`reader-float-card is-${props.kind} ${expanded ? "is-expanded" : ""} ${props.flash ? "is-flash" : ""}`} data-line={item.line}
+    onDoubleClick={props.onDoubleClick}>
+    {props.kind === "figure" ? <>{expandedContent}{caption}</> : <>{caption}{expandedContent}</>}
     {lightbox && props.kind === "figure" && <FigureLightbox asset={lightbox} figure={props.figure} revision={props.revision} onClose={() => setLightbox(null)} />}
   </figure>;
 }

@@ -28,6 +28,8 @@ export interface MathTextProps {
   onRefHover?: (info: ReaderRefInfo) => void;
   onRefLeave?: () => void;
   onRefClick?: (info: ReaderRefInfo, event: MouseEvent) => void;
+  /** Map cite keys to a compact numeric label such as "[1, 3]" or "[2–4]". */
+  resolveCite?: (keys: string[]) => { label: string; title?: string } | null;
   noteHighlights?: ReaderNoteHighlight[];
   onNoteHighlightClick?: (id: string) => void;
 }
@@ -69,6 +71,30 @@ export const KATEX_MACROS: Record<string, string> = {
   "\\farad": "\\mathrm{F}",
   "\\henry": "\\mathrm{H}",
 };
+
+/** Split a raw cite target ("a, b,c") into trimmed keys. */
+export function splitCiteKeys(target: string): string[] {
+  return target.split(",").map((k) => k.trim()).filter(Boolean);
+}
+
+/**
+ * Format resolved citation numbers like a numeric bibliography style:
+ * sorted, de-duplicated, runs of three or more collapsed to "a–b";
+ * unresolved keys are kept visible as "?".
+ */
+export function formatCiteNumbers(numbers: Array<number | null | undefined>): string {
+  const known = [...new Set(numbers.filter((n): n is number => typeof n === "number" && Number.isFinite(n)))].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let i = 0; i < known.length;) {
+    let j = i;
+    while (j + 1 < known.length && known[j + 1] === known[j] + 1) j += 1;
+    if (j - i >= 2) parts.push(`${known[i]}\u2013${known[j]}`);
+    else for (let k = i; k <= j; k += 1) parts.push(String(known[k]));
+    i = j + 1;
+  }
+  if (numbers.some((n) => typeof n !== "number" || !Number.isFinite(n))) parts.push("?");
+  return `[${parts.join(", ") || "?"}]`;
+}
 
 interface TextRange {
   start: number;
@@ -123,7 +149,7 @@ function renderHighlightedText(text: string, offset: number, ranges: TextRange[]
 
 export function MathText({
   segments, highlight = "", displayMode = false, resolveRef,
-  onRefHover, onRefLeave, onRefClick, noteHighlights = [], onNoteHighlightClick,
+  onRefHover, onRefLeave, onRefClick, resolveCite, noteHighlights = [], onNoteHighlightClick,
 }: MathTextProps) {
   if (!segments.length) return <span className="muted">—</span>;
   // Sentinels prevent quotes from matching across formulas or reference chips.
@@ -142,14 +168,31 @@ export function MathText({
       });
       return <span key={i} className="katex-inline" dangerouslySetInnerHTML={{ __html: html }} />;
     }
-    if (seg.type === "ref" || seg.type === "eqref" || seg.type === "cite") {
+    if (seg.type === "cite") {
+      const target = seg.target ?? seg.value;
+      const cite = resolveCite?.(splitCiteKeys(target));
+      if (!cite) {
+        const plainLabel = `[${target}]`;
+        if (!onRefClick) return <span key={i} className="cite-chip">{plainLabel}</span>;
+        return <button key={i} type="button" className="cite-chip"
+          onClick={(event) => onRefClick({ kind: "cite", target, rect: event.currentTarget.getBoundingClientRect() }, event)}
+        >{plainLabel}</button>;
+      }
+      // Citations open only on click: hovering prose must never spawn popovers.
+      return <sup key={i} className="cite-sup">
+        <button type="button" className="cite-chip" title={cite.title} aria-haspopup="dialog"
+          aria-label={`参考文献 ${cite.label}${cite.title ? `：${cite.title}` : ""}`}
+          onClick={(event) => onRefClick?.({ kind: "cite", target, rect: event.currentTarget.getBoundingClientRect() }, event)}
+        >{cite.label}</button>
+      </sup>;
+    }
+    if (seg.type === "ref" || seg.type === "eqref") {
       const kind = seg.type;
       const target = seg.target ?? seg.value;
-      const resolved = kind === "cite" ? null : resolveRef?.(target, kind);
-      const label = kind === "cite" ? `[${target}]`
-        : resolved?.labelText ?? (kind === "eqref" ? `(${target})` : target);
+      const resolved = resolveRef?.(target, kind);
+      const label = resolved?.labelText ?? (kind === "eqref" ? `(${target})` : target);
       const props = {
-        className: kind === "cite" ? "cite-chip" : `ref-chip ref-${resolved?.chipKind ?? "other"}`,
+        className: `ref-chip ref-${resolved?.chipKind ?? "other"}`,
         onMouseEnter: (event: MouseEvent<HTMLElement>) => onRefHover?.({ kind, target, rect: event.currentTarget.getBoundingClientRect() }),
         onMouseLeave: () => onRefLeave?.(),
         onFocus: (event: FocusEvent<HTMLElement>) => onRefHover?.({ kind, target, rect: event.currentTarget.getBoundingClientRect() }),
@@ -159,7 +202,7 @@ export function MathText({
         onClick: (event: MouseEvent<HTMLElement>) => onRefClick?.({ kind, target, rect: event.currentTarget.getBoundingClientRect() }, event),
       };
       if (resolved?.href) return <a key={i} href={resolved.href} {...props}>{label}</a>;
-      if (kind !== "cite" && !resolveRef && !onRefHover && !onRefClick) return <span key={i} className={props.className}>{label}</span>;
+      if (!resolveRef && !onRefHover && !onRefClick) return <span key={i} className={props.className}>{label}</span>;
       return <button key={i} type="button" {...props}>{label}</button>;
     }
     const content = renderHighlightedText(seg.value, currentOffset, ranges, onNoteHighlightClick);

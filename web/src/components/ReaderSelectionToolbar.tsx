@@ -45,6 +45,8 @@ export function ReaderSelectionToolbar({ containerRef, currentFile, docLabel, on
     if (!container) return;
     function capture(event: Event) {
       if (event instanceof KeyboardEvent && event.key === "Escape") return;
+      // A double-click is the "locate in PDF/source" gesture, not a quote selection.
+      if (event instanceof MouseEvent && event.detail === 2) { setSelected(null); setEditing(false); return; }
       if (event.target instanceof Element && event.target.closest(PROSE_BLOCKED)) {
         setSelected(null); setEditing(false); return;
       }

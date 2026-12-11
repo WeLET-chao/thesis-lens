@@ -776,6 +776,8 @@ export interface ReaderBibPreview {
   author: string;
   year: number | null;
   venue: string;
+  /** Printed bibliography number (from main.bbl, else first-citation order). */
+  cite_number?: number | null;
 }
 
 export interface ReaderPdfMeta {

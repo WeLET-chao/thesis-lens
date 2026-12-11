@@ -10,6 +10,8 @@ GlobalWorkerOptions.workerSrc = workerSrc;
 export interface PdfSyncPaneProps {
   pdfUrl: string; pdfMeta: ReaderPdfMeta; highlightBoxes: SyncTexBox[];
   targetPage?: number | null; syncPulseKey?: number;
+  /** Date.now() of the forward-sync request; stale requests scroll but never re-flash. */
+  syncRequestedAt?: number;
   onBackwardSync?: (page: number, xPt: number, yPt: number) => void;
   statusMessage?: string | null;
 }
@@ -17,6 +19,10 @@ interface PageSize { width: number; height: number }
 const behavior = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" as const : "smooth" as const;
 const assetRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist/" : "/pdfjs/";
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+/** Double flash runs ~0.9s; drop the boxes right after so nothing ever lingers on the page. */
+const FLASH_CLEAR_MS = 1050;
+/** A request may wait this long for a cold PDF load and still flash once it is shown. */
+const FLASH_FRESH_MS = 20000;
 
 function PageSurface({ doc, page, scale, scrollRoot, onSize }: {
   doc: PDFDocumentProxy; page: number; scale: number;
@@ -66,7 +72,7 @@ function PageSurface({ doc, page, scale, scrollRoot, onSize }: {
   return <><div className="pdf-page-surface" ref={root} />{error && <p className="pdf-page-error" role="alert">第 {page} 页加载失败：{error}</p>}</>;
 }
 
-export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncPulseKey, onBackwardSync, statusMessage }: PdfSyncPaneProps) {
+export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncPulseKey, syncRequestedAt, onBackwardSync, statusMessage }: PdfSyncPaneProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<Record<number, PageSize>>({});
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +82,8 @@ export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncP
   const [pageInput, setPageInput] = useState("1");
   const [clickMode, setClickMode] = useState(false);
   const [ripple, setRipple] = useState<{ page: number; x: number; y: number; key: number } | null>(null);
+  const [flash, setFlash] = useState<{ key: number; boxes: SyncTexBox[] } | null>(null);
+  const flashedPulse = useRef<number | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const pages = useRef(new Map<number, HTMLDivElement>());
   const rememberSize = useRef((n: number, size: PageSize) => setSizes(old => old[n]?.width === size.width && old[n]?.height === size.height ? old : { ...old, [n]: size })).current;
@@ -137,9 +145,21 @@ export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncP
     const top = node.offsetTop + (firstBox ? Math.max(0, firstBox.v - firstBox.height) * scale : 0);
     viewport.scrollTo({ top: Math.max(0, top - (firstBox ? viewport.clientHeight / 2 : 0)), behavior: behavior() });
     setPage(n);
+    // Flash once per request, even when the PDF finished loading after the request.
+    const pulse = syncPulseKey ?? 0;
+    if (highlightBoxes.length && flashedPulse.current !== pulse && Date.now() - (syncRequestedAt ?? 0) < FLASH_FRESH_MS) {
+      flashedPulse.current = pulse;
+      setFlash({ key: pulse, boxes: highlightBoxes });
+    }
     // Zoom and lazy measurements must not re-trigger user-requested synchronization.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, highlightBoxes, targetPage, syncPulseKey]);
+  useEffect(() => {
+    if (!flash) return;
+    const key = flash.key;
+    const timer = window.setTimeout(() => setFlash(cur => (cur?.key === key ? null : cur)), FLASH_CLEAR_MS);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
   const jump = (n: number) => {
     if (!doc) return;
     const next = Math.min(doc.numPages, Math.max(1, Math.trunc(n) || 1));
@@ -178,7 +198,7 @@ export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncP
         return <div key={n} className="pdf-page-sheet" data-page={n} aria-label={`第 ${n} 页`} ref={node => { if (node) pages.current.set(n, node); else pages.current.delete(n); }} style={{ width: size.width * scale, height: size.height * scale, aspectRatio: `${size.width} / ${size.height}` }} onClick={e => { if (clickMode) backward(e, n); }} onDoubleClick={e => { if (!clickMode) backward(e, n); }}>
           <PageSurface doc={doc} page={n} scale={scale} scrollRoot={scroll} onSize={rememberSize} />
           <div className="pdf-sync-overlays" aria-hidden="true">
-            {highlightBoxes.filter(box => box.page === n).map((box, i) => <div key={`${syncPulseKey}-${i}`} className="synctex-highlight-box" style={{ left: Math.max(0, box.h) * scale, top: Math.max(0, box.v - Math.max(0, box.height)) * scale, width: Math.max(12, box.width) * scale, height: (box.height <= 0 ? 14 : Math.max(10, box.height)) * scale } as CSSProperties} />)}
+            {flash?.boxes.filter(box => box.page === n).map((box, i) => <div key={`${flash.key}-${i}`} className="synctex-highlight-box" style={{ left: Math.max(0, box.h) * scale, top: Math.max(0, box.v - Math.max(0, box.height)) * scale, width: Math.max(12, box.width) * scale, height: (box.height <= 0 ? 14 : Math.max(10, box.height)) * scale } as CSSProperties} />)}
             {ripple?.page === n && <span key={ripple.key} className="synctex-ripple" style={{ left: ripple.x * scale, top: ripple.y * scale }} />}
           </div>
         </div>;
