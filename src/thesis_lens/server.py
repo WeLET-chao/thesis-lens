@@ -142,7 +142,7 @@ class ThesisWorkspace:
                     except OSError:
                         continue
 
-        _scan_dir(self.config.tex_root, (".tex", ".bib", ".pdf", ".synctex.gz", ".synctex", ".png", ".jpg", ".jpeg", ".svg", ".eps"))
+        _scan_dir(self.config.tex_root, (".tex", ".bib", ".bbl", ".pdf", ".synctex.gz", ".synctex", ".png", ".jpg", ".jpeg", ".svg", ".eps"))
         for src_dir in self.config.figure_source_dirs:
             _scan_dir(src_dir, (".py", ".svg", ".m", ".r", ".tikz", ".drawio"))
         if self.config.config_path and self.config.config_path.is_file():

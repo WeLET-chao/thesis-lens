@@ -2,12 +2,12 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { FigureItem, TableItem } from "../types";
-import { figureImageUrl } from "../api";
+import { copyToClipboard, figureImageUrl } from "../api";
 import { routeHref } from "../lib/router";
 import type { ReaderEquation } from "./ReaderEquationBlock";
 import { ReaderBooktabs } from "./ReaderFloatCard";
 import { Icon } from "./Icon";
-import { MathText } from "./MathText";
+import { formatCiteNumbers, MathText } from "./MathText";
 import "../styles/reader-rich.css";
 
 export interface ReaderBibPreview {
@@ -17,6 +17,12 @@ export interface ReaderBibPreview {
   author: string;
   year: number | null;
   venue: string;
+  cite_number?: number | null;
+}
+
+export interface ReaderCiteItem {
+  key: string;
+  bib?: ReaderBibPreview;
 }
 
 export interface ReaderPopoverTarget {
@@ -27,6 +33,8 @@ export interface ReaderPopoverTarget {
   equation?: ReaderEquation;
   bib?: ReaderBibPreview;
   citeKey?: string;
+  /** Every key of a grouped \cite{a,b,c}, in printed-number order. */
+  cites?: ReaderCiteItem[];
   revision?: number;
 }
 
@@ -84,6 +92,37 @@ export function useReaderOverlayPosition(ref: RefObject<HTMLElement | null>, anc
   return position;
 }
 
+function CiteList({ items, onClose }: { items: ReaderCiteItem[]; onClose: () => void }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(null), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return <ol className="reader-cite-list">
+    {items.map(({ key, bib }) => <li key={key} className={`reader-cite-item${bib ? "" : " is-missing"}`}>
+      <span className="reader-cite-num">{typeof bib?.cite_number === "number" ? `[${bib.cite_number}]` : "[?]"}</span>
+      <div className="reader-cite-body">
+        {bib ? <>
+          <h4>{bib.title || "（未提供题名）"}</h4>
+          <p className="reader-cite-author">{bib.author || "（未提供作者）"}</p>
+          <p className="reader-cite-meta">
+            <span>{bib.year ?? "年份未知"}</span>
+            {bib.venue && <span className="reader-cite-venue">{bib.venue}</span>}
+            <span className="reader-bib-type">{bib.type}</span>
+          </p>
+        </> : <p className="reader-rich-warning">在 .bib 中未找到引文「{key}」，请核对引文键。</p>}
+        <div className="reader-cite-actions">
+          <button type="button" onClick={() => {
+            void copyToClipboard(key).then(() => setCopied(key), () => setCopied(null));
+          }} title="复制 BibTeX 引文键"><Icon name="copy" size={13} /><code>{copied === key ? "已复制" : key}</code></button>
+          <a href={routeHref("citations", { key })} onClick={onClose}>在引文页查看<Icon name="arrow" size={13} /></a>
+        </div>
+      </div>
+    </li>)}
+  </ol>;
+}
+
 export function ReaderPopover({ target, onClose, onJumpToLine, onPinNote, onMouseEnter, onMouseLeave }: ReaderPopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -115,17 +154,20 @@ export function ReaderPopover({ target, onClose, onJumpToLine, onPinNote, onMous
   if (!target || typeof document === "undefined") return null;
 
   const { figure, table, equation, bib } = target;
+  const citeItems: ReaderCiteItem[] = target.cites?.length ? target.cites
+    : [{ key: target.citeKey ?? bib?.key ?? "未知", bib }];
+  const isCite = target.kind === "cite" || target.kind === "missing_cite";
   const asset = figure?.assets.find((a) => a.exists);
   const title = target.kind === "figure" ? `图 ${figure?.number ?? "—"}`
     : target.kind === "table" ? `表 ${table?.number ?? "—"}`
       : target.kind === "equation" ? `式 ${equation?.number ? `(${equation.number})` : "（未编号）"}`
-        : `[${target.citeKey ?? bib?.key ?? "未知引文"}]`;
+        : `参考文献 ${formatCiteNumbers(citeItems.map((c) => c.bib?.cite_number))}${citeItems.length > 1 ? ` · ${citeItems.length} 篇` : ""}`;
   const jump = (line: number, text: string) => onJumpToLine && <button type="button" onClick={() => { onJumpToLine(line); onClose(); }}><Icon name="locate" size={14} />{text}</button>;
   const caption = (item: FigureItem | TableItem) => <div className="reader-popover-caption">
     {item.caption_zh && <p lang="zh-CN"><MathText segments={item.caption_zh_segments ?? [{ type: "text", value: item.caption_zh }]} /></p>}
     {item.caption_en && <p lang="en"><MathText segments={item.caption_en_segments ?? [{ type: "text", value: item.caption_en }]} /></p>}
   </div>;
-  return createPortal(<div ref={ref} className="reader-popover" role="region" aria-labelledby={titleId} style={position}
+  return createPortal(<div ref={ref} className={`reader-popover${isCite ? " is-cite" : ""}`} role="region" aria-labelledby={titleId} style={position}
     onMouseEnter={onMouseEnter}
     onMouseLeave={() => { if (!ref.current?.contains(document.activeElement)) onMouseLeave?.(); }}
     onFocus={onMouseEnter}
@@ -147,13 +189,7 @@ export function ReaderPopover({ target, onClose, onJumpToLine, onPinNote, onMous
       <div className="reader-popover-equation"><MathText displayMode segments={[{ type: "math", value: equation.latex }]} /></div>
       <div className="reader-popover-actions">{jump(equation.line, "跳至公式")}</div>
     </> : <p className="reader-rich-warning">未找到公式</p>)}
-    {(target.kind === "cite" || target.kind === "missing_cite") && <>
-      {target.kind === "cite" && bib ? <div className="reader-bib-preview">
-        <span className="reader-bib-type">{bib.type}</span><h4>{bib.title || "（未提供题名）"}</h4>
-        <p>{bib.author || "（未提供作者）"}</p><p>{bib.year ?? "年份未知"}{bib.venue ? ` · ${bib.venue}` : ""}</p>
-      </div> : <p className="reader-rich-warning">在 .bib 中未找到引文「{target.citeKey ?? bib?.key ?? "未知"}」，请核对引文键。</p>}
-      <div className="reader-popover-actions"><a href={routeHref("citations")} onClick={onClose}>在引文页查看<Icon name="arrow" size={14} /></a></div>
-    </>}
+    {isCite && <CiteList items={citeItems} onClose={onClose} />}
     {onPinNote && <div className="reader-popover-actions"><button type="button" onClick={onPinNote}><Icon name="pin" size={14} />加入审阅清单</button></div>}
   </div>, document.body);
 }

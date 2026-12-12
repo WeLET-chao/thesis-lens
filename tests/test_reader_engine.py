@@ -170,7 +170,9 @@ def test_reader_blocks_and_bibliography(thesis):
     assert all(p["segments"] and p["line"] <= p["end_line"] for p in paragraphs)
     assert any(h["level"] == "paragraph" and h["title"] == "Details" for h in snap["outline"])
     assert snap["bib_map"]["alpha"] == {"key": "alpha", "type": "article", "title": "A Structured Reader",
-                                         "author": "Doe, Jane", "year": 2024, "venue": "Journal A"}
+                                         "author": "Doe, Jane", "year": 2024, "venue": "Journal A",
+                                         "cite_number": 1}
+    assert snap["bib_map"]["beta"]["cite_number"] is None
     assert [snap["bib_map"][key]["venue"] for key in ("beta", "gamma", "delta", "epsilon", "zeta")] == [
         "Proceedings B", "Publisher C", "School D", "Institute E", ""]
     assert snap["bib_map"]["beta"]["year"] is None
@@ -180,6 +182,67 @@ def test_reader_blocks_and_bibliography(thesis):
     assert payload["pdf"] == {"available": False, "filename": None, "size_bytes": 0, "mtime_ns": 0,
                               "page_count": None, "synctex_available": False}
     assert _tree(thesis.tex_root) == before
+
+
+def _cite_numbers(snap):
+    return {key: entry["cite_number"] for key, entry in snap["bib_map"].items()}
+
+
+def test_cite_numbers_from_biblatex_bbl(thesis):
+    (thesis.tex_root / "contents/ch02_results.tex").write_text(
+        "\\chapter{Results}\nShort text \\cite{zeta, gamma}.\n", encoding="utf-8")
+    thesis.main_tex_path.with_suffix(".bbl").write_text(r"""% $ biblatex bbl format version 3.3 $
+\refsection{0}
+  \datalist[entry]{none/global//global/global/global}
+    \entry{gamma}{book}{}{}
+      \field{title}{Book}
+    \endentry
+    \entry{alpha}{article}{}{}
+      \name{author}{1}{}{%
+        {{hash=x}{family={Doe}}}%
+      }
+    \endentry
+    \entry{epsilon}{report}{}{}
+    \endentry
+  \enddatalist
+  \datalist[entry]{nyt/global//global/global/global}
+    \entry{epsilon}{report}{}{}
+    \endentry
+  \enddatalist
+\endrefsection
+\endinput
+""", encoding="utf-8")
+    snap = parse_thesis(thesis, AssetManager(thesis))
+    numbers = _cite_numbers(snap)
+    assert numbers["gamma"] == 1 and numbers["alpha"] == 2 and numbers["epsilon"] == 3
+    # zeta is cited but absent from the .bbl: it continues after the compiled list.
+    assert numbers["zeta"] == 4
+    assert numbers["beta"] is None and numbers["delta"] is None
+    assert build_reader_payload(snap)["bib_map"]["gamma"]["cite_number"] == 1
+
+
+def test_cite_numbers_from_bibtex_bbl(thesis):
+    thesis.main_tex_path.with_suffix(".bbl").write_text(r"""\begin{thebibliography}{10}
+\bibitem[Delta(2020)]{delta}
+D. Thesis.
+\bibitem{beta}
+B. Conference.
+% \bibitem{gamma}
+\bibitem[{Alpha et~al.(2024)}]{alpha}
+J. Doe.
+\end{thebibliography}
+""", encoding="utf-8")
+    numbers = _cite_numbers(parse_thesis(thesis, AssetManager(thesis)))
+    assert (numbers["delta"], numbers["beta"], numbers["alpha"]) == (1, 2, 3)
+    assert numbers["gamma"] is None
+
+
+def test_cite_numbers_fallback_without_bbl(thesis):
+    (thesis.tex_root / "contents/ch02_results.tex").write_text(
+        "\\chapter{Results}\nText \\cite{delta,alpha, beta} and \\cite{delta}.\n", encoding="utf-8")
+    numbers = _cite_numbers(parse_thesis(thesis, AssetManager(thesis)))
+    assert (numbers["alpha"], numbers["delta"], numbers["beta"]) == (1, 2, 3)
+    assert numbers["gamma"] is None and numbers["zeta"] is None
 
 
 @pytest.mark.parametrize("env", ["equation", "equation*", "align", "align*", "gather", "gather*",

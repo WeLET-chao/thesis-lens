@@ -1,35 +1,61 @@
-/* Split pane, PDF viewer, and LaTeX source styling. */
-.reader-split { min-inline-size: 0; }
-.reader-split-actions, .reader-right-toolbar, .pdf-toolbar, .reader-segment { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.reader-split-actions { margin-block-end: 10px; justify-content: space-between; }
-.reader-split button, .pdf-sync-pane button, .latex-source-pane button, .pdf-toolbar select, .pdf-toolbar input { font: inherit; color: var(--text); border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 5px 8px; }
-.reader-split button, .pdf-sync-pane button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; }
-.reader-split button:disabled, .pdf-sync-pane button:disabled { opacity: .45; cursor: default; }
+/* All rules are scoped to Track C components; no global viewer stylesheet. */
+.reader-split { --reader-bar-h: 46px; --pane-ease: cubic-bezier(0.22, 1, 0.36, 1); --dock-h: calc(100vh - var(--topbar-h, 60px) - var(--reader-bar-h) - 20px); min-inline-size: 0; }
+@supports (height: 100dvh) { .reader-split { --dock-h: calc(100dvh - var(--topbar-h, 60px) - var(--reader-bar-h) - 20px); } }
+.reader-split [hidden] { display: none !important; }
 .reader-split :is(button, input, select, [role="separator"]):focus-visible, .pdf-sync-pane :is(button, input, select, [tabindex]):focus-visible, .latex-source-pane :is(button, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.reader-split button[aria-pressed="true"], .pdf-sync-pane button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+
+/* ---------- layout grid: 3 solo + 3 dual views ---------- */
+/* Solo reading text: width presets + drag handle. */
 .reader-split-body { display: grid; grid-template-columns: minmax(0, min(calc(100% - 12px), var(--reader-single-w, 1080px))) 12px; align-items: start; min-inline-size: 0; }
 .reader-split.is-single-full .reader-split-body { grid-template-columns: minmax(0, 1fr) 12px; }
-.reader-split.is-open .reader-split-body { grid-template-columns: minmax(0, var(--reader-left, 52%)) 12px minmax(0, 1fr); }
-.reader-single-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.reader-single-handle { min-block-size: 280px; }
+/* Solo source / PDF: the whole reading area, full viewport height. */
+.reader-split.is-solo-dock .reader-split-body { grid-template-columns: minmax(0, 1fr); }
+/* Any two panes, in fixed reader → source → PDF order. */
+.reader-split.is-dual .reader-split-body { grid-template-columns: minmax(0, var(--reader-left, 52%)) 12px minmax(0, 1fr); }
 .reader-split-left { min-inline-size: 0; }
-.reader-split-right { position: sticky; top: calc(var(--topbar-h, 60px) + 12px); height: calc(100vh - var(--topbar-h, 60px) - 24px); height: calc(100dvh - var(--topbar-h, 60px) - 24px); display: flex; flex-direction: column; min-inline-size: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
-.reader-split [hidden] { display: none !important; }
+.reader-single-handle { min-block-size: 280px; }
+
 .reader-split-handle { align-self: stretch; cursor: col-resize; touch-action: none; position: relative; min-block-size: 120px; }
-.reader-split-handle::after { content: ""; position: absolute; inset: 0 5px; background: var(--border); border-radius: 3px; }
-.reader-split-handle:hover::after, .reader-split-handle:focus-visible::after, .is-dragging .reader-split-handle::after { background: var(--accent); }
+.reader-split-handle::after { content: ""; position: absolute; inset: 0 5.5px; background: var(--border); border-radius: 1px; transition: background-color 180ms var(--pane-ease), inset 180ms var(--pane-ease); }
+.reader-split-handle:hover::after, .reader-split-handle:focus-visible::after, .is-dragging .reader-split-handle::after { inset: 0 4.5px; background: var(--accent); }
+/* Two docks side by side: keep the divider at dock height so it reads as one seam. */
+.reader-split.is-dual[data-layout="source-pdf"] .reader-split-handle { position: sticky; top: calc(var(--topbar-h, 60px) + var(--reader-bar-h) + 8px); align-self: start; block-size: var(--dock-h); }
 .reader-split.is-dragging { cursor: col-resize; user-select: none; }
-.reader-right-toolbar { padding: 10px; border-block-end: 1px solid var(--border); }
-.reader-right-toolbar > button:last-child { margin-inline-start: auto; }
-.reader-follow { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; color: var(--text-2); white-space: nowrap; }
-.reader-follow input { accent-color: var(--accent); }
-.reader-right-content { flex: 1; min-block-size: 0; display: flex; flex-direction: column; }
+
+/* ---------- docks (source / PDF panes) ---------- */
+.reader-dock { position: sticky; top: calc(var(--topbar-h, 60px) + var(--reader-bar-h) + 8px); block-size: var(--dock-h); min-block-size: 320px; display: flex; flex-direction: column; min-inline-size: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); box-shadow: 0 1px 0 color-mix(in srgb, var(--border) 50%, transparent); animation: reader-dock-in 200ms var(--pane-ease); }
+@keyframes reader-dock-in { from { opacity: 0; transform: translateY(3px); } }
+.reader-split-left:not([hidden]) { animation: reader-dock-in 200ms var(--pane-ease); }
+.reader-dock-head { display: flex; align-items: center; gap: 10px; min-block-size: 38px; padding: 0 6px 0 12px; border-block-end: 1px solid var(--border); background: color-mix(in srgb, var(--surface-2) 45%, var(--bg-elev)); }
+.reader-dock-title { display: inline-flex; align-items: center; gap: 7px; flex: none; color: var(--text); font: 600 12px/1 var(--sans); letter-spacing: .02em; }
+.reader-dock-title .icon { color: var(--accent); }
+.reader-dock-meta { display: flex; align-items: baseline; gap: 10px; flex: 1 1 auto; min-inline-size: 0; overflow: hidden; color: var(--text-muted); font-size: 11.5px; white-space: nowrap; }
+.reader-dock-meta > * { overflow: hidden; text-overflow: ellipsis; }
+.reader-dock-meta .mono { font-family: var(--mono); font-size: 11px; }
+.reader-dock-hint { flex: none; padding-inline-start: 10px; border-inline-start: 1px solid var(--border); }
+.reader-dock-actions { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: auto; flex: none; }
+.reader-dock-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; block-size: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-2); font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 180ms var(--pane-ease), color 180ms var(--pane-ease), border-color 180ms var(--pane-ease); }
+.reader-dock-btn:hover { background: var(--surface-2); color: var(--text); }
+.reader-dock-btn:active { border-color: var(--border); }
+.reader-follow { display: inline-flex; gap: 6px; align-items: center; margin-inline-end: 6px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; cursor: pointer; user-select: none; }
+.reader-follow input { inline-size: 14px; block-size: 14px; margin: 0; accent-color: var(--accent); }
+.reader-dock-content { flex: 1; min-block-size: 0; display: flex; flex-direction: column; }
 .reader-pane-message { padding: 24px; color: var(--text-muted); overflow-wrap: anywhere; }
+
+/* ---------- PDF pane ---------- */
 .pdf-sync-pane, .latex-source-pane { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; height: 100%; }
-.pdf-toolbar { padding: 8px; border-block-end: 1px solid var(--border); font-size: 12px; }
+.pdf-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 8px; border-block-end: 1px solid var(--border); font-size: 12px; }
+.pdf-toolbar button, .pdf-toolbar select, .pdf-toolbar input { font: inherit; color: var(--text); border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 3px 7px; block-size: 26px; transition: background-color 160ms var(--pane-ease, ease), border-color 160ms var(--pane-ease, ease), color 160ms var(--pane-ease, ease); }
+.pdf-toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; }
+.pdf-toolbar button:hover:not(:disabled) { background: var(--surface-2); }
+.pdf-toolbar button:disabled { opacity: .45; cursor: default; }
+.pdf-toolbar button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.pdf-pager { display: inline-flex; align-items: center; gap: 2px; }
+.pdf-pager button { inline-size: 26px; padding: 0; border-color: transparent; background: transparent; }
 .pdf-toolbar form { display: inline-flex; align-items: center; gap: 4px; }
-.pdf-toolbar input { inline-size: 4.5em; }
-.pdf-sync-status { color: var(--text-muted); font-size: 12px; padding: 5px 10px; overflow-wrap: anywhere; }
+.pdf-toolbar input { inline-size: 4.2em; text-align: center; }
+.pdf-page-total { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.pdf-sync-status { flex: 1 1 160px; min-inline-size: 0; color: var(--text-muted); font-size: 11.5px; text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-inline: 4px; }
 .pdf-scroll-viewport { position: relative; flex: 1; min-block-size: 0; overflow: auto; background: var(--surface-3, var(--surface-2)); padding: 16px; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .pdf-page-sheet { position: relative; margin: 0 auto 18px; flex: none; background: white; box-shadow: var(--shadow); color-scheme: only light; }
 .pdf-page-surface { position: absolute; inset: 0; }
@@ -42,16 +68,23 @@
 .pdf-text-layer ::selection { background: rgb(50 120 230 / .3); }
 .is-click-sync .pdf-text-layer :is(span, br) { cursor: crosshair; }
 .pdf-sync-overlays { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
-.synctex-highlight-box { position: absolute; box-sizing: border-box; background: rgb(245 170 32 / .25); border: 1.5px solid #d58a12; border-radius: 3px; animation: synctex-pulse 1s ease-out 2; }
-.synctex-ripple { position: absolute; inline-size: 18px; block-size: 18px; border: 2px solid #cb8410; border-radius: 50%; transform: translate(-50%, -50%); animation: synctex-ripple .8s ease-out forwards; }
-@keyframes synctex-pulse { 50% { background: rgb(245 170 32 / .48); box-shadow: 0 0 0 4px rgb(245 170 32 / .12); } }
+/* PDF pages are always white paper, so the sync ink is a fixed indigo matching the light accent. */
+.pdf-sync-overlays { --sync-ink: #3451b2; }
+.synctex-highlight-box { position: absolute; box-sizing: border-box; opacity: 0; background: color-mix(in srgb, var(--sync-ink) 22%, transparent); border: 1.5px solid color-mix(in srgb, var(--sync-ink) 70%, transparent); border-radius: 3px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--sync-ink) 14%, transparent); animation: synctex-double-flash .9s ease-in-out forwards; }
+.synctex-ripple { position: absolute; inline-size: 18px; block-size: 18px; border: 2px solid var(--sync-ink); border-radius: 50%; transform: translate(-50%, -50%); animation: synctex-ripple .8s ease-out forwards; }
+@keyframes synctex-double-flash { 0% { opacity: 0; } 18% { opacity: 1; } 42% { opacity: .2; } 66% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes synctex-hold { 0% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes synctex-ripple { to { transform: translate(-50%, -50%) scale(2.5); opacity: 0; } }
-.latex-source-pane { --latex-command: #235db0; --latex-env: #783c9e; --latex-math: #946113; --latex-arg: #25694e; --latex-comment: #71796c; background: var(--surface); color: var(--text); }
+
+/* ---------- LaTeX source pane ---------- */
+.latex-source-pane { --latex-command: #235db0; --latex-env: #783c9e; --latex-math: #8a5a10; --latex-arg: #25694e; --latex-comment: #646c60; background: var(--surface); color: var(--text); }
 .latex-file-label { padding: 10px; font-family: var(--mono); font-size: 12px; border-block-end: 1px solid var(--border); overflow-wrap: anywhere; }
 .latex-source-scroll { position: relative; flex: 1; min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-block: 10px; }
 .latex-line { display: flex; align-items: stretch; min-inline-size: max-content; font: 12px/1.85 var(--mono); }
-.latex-line code { display: block; white-space: pre; padding-inline: 12px 18px; font: inherit; flex: 1; }
-.latex-source-pane .latex-line-number { position: sticky; inset-inline-start: 0; flex: 0 0 4.5em; display: block; text-align: end; border: 0; border-radius: 0; padding: 0 10px; color: var(--text-muted); background: var(--surface); font: inherit; cursor: pointer; user-select: none; }
+.latex-line code { display: block; white-space: pre; padding-inline: 12px 18px; font: inherit; flex: 1; cursor: text; }
+.latex-line:hover code { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
+.latex-source-pane .latex-line-number { position: sticky; inset-inline-start: 0; flex: 0 0 4.5em; display: block; text-align: end; border: 0; border-inline-end: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 0; padding: 0 10px; color: var(--text-muted); background: var(--surface); font: inherit; cursor: pointer; user-select: none; transition: color 160ms var(--pane-ease, ease); }
+.latex-source-pane .latex-line-number:hover { color: var(--accent); }
 .latex-line.is-active, .latex-line.is-active .latex-line-number { background: var(--mark-current); }
 .latex-line.is-active { box-shadow: inset 3px 0 var(--accent); animation: latex-pulse 1.2s ease-out; }
 @keyframes latex-pulse { from { box-shadow: inset 4px 0 var(--accent), inset 0 0 0 999px var(--accent-soft); } }
@@ -60,17 +93,29 @@
 .latex-environment { color: var(--latex-env); }
 .latex-math { color: var(--latex-math); }
 .latex-argument { color: var(--latex-arg); }
+/* Full-width source reads better with a touch more leading. */
+.reader-split.is-solo-dock .latex-line { font-size: 12.5px; }
+/* LaTeX syntax per appearance; every value keeps >= 4.5:1 on --surface and --surface-2. */
+[data-theme="slate"] .latex-source-pane { --latex-command: #1f5aa6; --latex-env: #743a99; --latex-math: #835509; --latex-arg: #23654b; --latex-comment: #5c6559; }
+[data-theme="sage"] .latex-source-pane { --latex-command: #1f5aa6; --latex-env: #743a99; --latex-math: #835509; --latex-arg: #1f6248; --latex-comment: #5a6356; }
+/* Dark appearances: ink, espresso, legacy "dark", and "system" on a dark OS. */
+[data-theme="ink"] .latex-source-pane,
 [data-theme="dark"] .latex-source-pane { --latex-command: #8ab4f8; --latex-env: #d7a4f2; --latex-math: #edc174; --latex-arg: #84c9aa; --latex-comment: #a1ac9d; }
+[data-theme="espresso"] .latex-source-pane { --latex-command: #9cbbe8; --latex-env: #d6a8e0; --latex-math: #e3bb6e; --latex-arg: #9ccaa2; --latex-comment: #a8a091; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .latex-source-pane { --latex-command: #8ab4f8; --latex-env: #d7a4f2; --latex-math: #edc174; --latex-arg: #84c9aa; --latex-comment: #a1ac9d; }
+  :root:not([data-theme]) .latex-source-pane { --latex-command: #8ab4f8; --latex-env: #d7a4f2; --latex-math: #edc174; --latex-arg: #84c9aa; --latex-comment: #a1ac9d; }
 }
+
 @media (max-width: 1199px) {
   .reader-split-body,
-  .reader-split.is-open .reader-split-body { grid-template-columns: minmax(0, 1fr); }
-  .reader-split-right { position: relative; top: auto; }
-  .reader-split-actions { align-items: start; }
-  .reader-segment { gap: 4px; }
+  .reader-split.is-dual .reader-split-body,
+  .reader-split.is-single-full .reader-split-body { grid-template-columns: minmax(0, 1fr); }
+  .reader-dock { position: relative; top: auto; }
+  .reader-dock-hint { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .synctex-highlight-box, .synctex-ripple, .latex-line.is-active { animation: none; }
+  .reader-dock, .reader-split-left:not([hidden]) { animation: none; }
+  .synctex-ripple, .latex-line.is-active { animation: none; }
+  /* Hold briefly, then vanish cleanly (overrides the global 0.01ms clamp). */
+  .synctex-highlight-box { animation-name: synctex-hold !important; animation-duration: .7s !important; animation-timing-function: steps(1, end) !important; }
 }
