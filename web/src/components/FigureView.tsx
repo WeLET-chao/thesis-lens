@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { copyToClipboard, figureImageUrl } from "../api";
+import type { LightboxItem, PaperMeta } from "../lib/lightboxMeta";
 import { clearRouteParams, readerHref, routeHref } from "../lib/router";
 import type { ComparePreset, FigureAsset, FigureItem, FiguresResponse, NavigateCommand } from "../types";
 import { Icon } from "./Icon";
+import { ImageLightbox } from "./ImageLightbox";
 import { MathText } from "./MathText";
 import { NoteButton } from "./NoteButton";
 
@@ -13,6 +15,7 @@ interface FigureViewProps {
   onUiStateChange?: (state: { compare_figures: string[]; selected_figure: string | null }) => void;
   focusId?: string;
   showOrphansInitially?: boolean;
+  paperMeta?: PaperMeta;
 }
 
 function figureDraft(fig: FigureItem) {
@@ -57,7 +60,7 @@ function resolveFigureByQuery(figures: FigureItem[], q: string): FigureItem | un
   );
 }
 
-export function FigureView({ data, navDirective, onUiStateChange, focusId, showOrphansInitially = false }: FigureViewProps) {
+export function FigureView({ data, navDirective, onUiStateChange, focusId, showOrphansInitially = false, paperMeta }: FigureViewProps) {
   const [chapterFilter, setChapterFilter] = useState("all");
   const [tagFilter, setTagFilter] = useState("all");
   const [multiOnly, setMultiOnly] = useState(false);
@@ -82,6 +85,7 @@ export function FigureView({ data, navDirective, onUiStateChange, focusId, showO
   // Detail modal state (native <dialog>)
   const [detailFig, setDetailFig] = useState<FigureItem | null>(null);
   const [detailAssetIdx, setDetailAssetIdx] = useState(0);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
 
@@ -201,6 +205,33 @@ export function FigureView({ data, navDirective, onUiStateChange, focusId, showO
       return true;
     });
   }, [data.figures, chapterFilter, tagFilter, multiOnly, sourceFilter, search]);
+
+  const galleryLightboxItems = useMemo<LightboxItem[]>(() => {
+    const out: LightboxItem[] = [];
+    for (const fig of filtered) {
+      for (const a of fig.assets) {
+        if (!a.exists || !a.asset_id) continue;
+        out.push({
+          id: `${fig.id}::${a.asset_id}`,
+          src: figureImageUrl(a.asset_id, 300, data.revision),
+          figureLabel: `图 ${fig.number}`,
+          caption: fig.caption_zh || fig.caption_en || "",
+          subcaption: a.subcaption || "",
+          alt: a.subcaption || fig.caption_zh || fig.caption_en || a.filename,
+          filenameHint: a.filename,
+        });
+      }
+    }
+    return out;
+  }, [filtered, data.revision]);
+
+  const openGalleryLightbox = (figId: string, assetId: string) => {
+    const idx = galleryLightboxItems.findIndex((x) => x.id === `${figId}::${assetId}`);
+    if (idx >= 0) {
+      dialogRef.current?.close();
+      setLightboxIdx(idx);
+    }
+  };
 
   const compareSlots = useMemo<CompareSlot[]>(() => {
     const byId = new Map(data.figures.map((f) => [f.id, f]));
@@ -757,10 +788,19 @@ export function FigureView({ data, navDirective, onUiStateChange, focusId, showO
                 <div className="detail-body">
                   <div className="detail-preview">
                     {cur.exists && cur.asset_id ? (
-                      <img
-                        src={figureImageUrl(cur.asset_id, 300, data.revision)}
-                        alt={detailFig.caption_zh || detailFig.number}
-                      />
+                      <button
+                        type="button"
+                        className="detail-preview-open"
+                        onClick={() => openGalleryLightbox(detailFig.id, cur.asset_id)}
+                        title="在暗房看台中全屏查看（支持缩放、旋转、复制与格式化下载）"
+                        aria-label={`在看台中查看大图 ${detailFig.number}`}
+                        style={{ display: "block", width: "100%", padding: 0, border: 0, background: "transparent", cursor: "zoom-in" }}
+                      >
+                        <img
+                          src={figureImageUrl(cur.asset_id, 300, data.revision)}
+                          alt={detailFig.caption_zh || detailFig.number}
+                        />
+                      </button>
                     ) : (
                       <div className="missing-img">无预览 · {cur.rel_path}</div>
                     )}
@@ -835,6 +875,14 @@ export function FigureView({ data, navDirective, onUiStateChange, focusId, showO
           </div>
         )}
       </dialog>
+      {lightboxIdx !== null && galleryLightboxItems.length > 0 && (
+        <ImageLightbox
+          items={galleryLightboxItems}
+          initialIndex={lightboxIdx}
+          meta={paperMeta ?? {}}
+          onClose={() => setLightboxIdx(null)}
+        />
+      )}
     </div>
   );
 }

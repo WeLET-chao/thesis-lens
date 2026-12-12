@@ -1,24 +1,57 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="color-scheme" content="light dark" />
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232c4a9a'/%3E%3Cpath d='M5 7.5c1.6-.8 4-1 7 .4 3-1.4 5.4-1.2 7-.4V18c-1.6-.8-4-1-7 .4-3-1.4-5.4-1.2-7-.4z' fill='none' stroke='white' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E"
     />
     <title>thesis-lens</title>
     <script>
-      // Apply the stored theme before first paint to avoid a light flash.
-      try {
-        const saved = localStorage.getItem("thesis-lens:theme");
-        const pref = saved ? JSON.parse(saved) : localStorage.getItem("thesis-lens-theme");
-        const theme = pref === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
-          : pref === "light" ? "light" : "dark";
-        document.documentElement.dataset.theme = theme;
-        document.querySelector('meta[name="color-scheme"]').content = theme;
-      } catch (e) {}
+      // Apply the stored appearance before first paint (cookie first, then localStorage) to avoid any flash.
+      (function () {
+        var ids = { snow: 1, paper: 1, slate: 1, sage: 1, ink: 1, espresso: 1, system: 1 };
+        var lights = { snow: 1, paper: 1, slate: 1, sage: 1 };
+        var darks = { ink: 1, espresso: 1 };
+        var legacy = { light: "paper", dark: "ink" };
+        function norm(v) {
+          if (typeof v !== "string") return null;
+          v = legacy[v] || v;
+          return ids[v] ? v : null;
+        }
+        function readCk(name) {
+          try {
+            var m = document.cookie.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
+            return m ? decodeURIComponent(m[1]) : null;
+          } catch (e) { return null; }
+        }
+        function readLs(key) {
+          try {
+            var raw = localStorage.getItem(key);
+            if (raw === null) return null;
+            try { return JSON.parse(raw); } catch (e) { return raw; }
+          } catch (e) { return null; }
+        }
+        var t = norm(readCk("thesis_lens_theme")) || norm(readLs("thesis-lens:theme")) || "system";
+        if (t === "system") {
+          var pair = readCk("thesis_lens_theme_pair") || readLs("thesis-lens:theme-pair");
+          var l = "paper", d = "ink";
+          if (typeof pair === "string") {
+            var parts = pair.split(":");
+            if (lights[parts[0]]) l = parts[0];
+            if (darks[parts[1]]) d = parts[1];
+          } else if (pair && typeof pair === "object") {
+            if (lights[pair.light]) l = pair.light;
+            if (darks[pair.dark]) d = pair.dark;
+          }
+          var isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.setAttribute("data-theme", isDark ? d : l);
+        } else {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      })();
     </script>
   </head>
   <body>

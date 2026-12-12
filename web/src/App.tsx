@@ -28,11 +28,13 @@ import { GraphView } from "./components/GraphView";
 import { ReviewsDrawer } from "./components/ReviewsDrawer";
 import { SelfCheckView } from "./components/SelfCheckView";
 import { TableView } from "./components/TableView";
+import { extractYearFromText } from "./lib/lightboxMeta";
 import { bindNotesProject, notesToMarkdown, useNotes } from "./lib/notes";
 import { navigate, readerHref, routeHref, useRoute } from "./lib/router";
 import type { ActiveView } from "./lib/router";
 import { downloadText } from "./lib/storage";
-import { THEME_LABEL, useTheme } from "./lib/theme";
+import { THEMES, THEME_LABEL, useTheme } from "./lib/theme";
+import { ThemePicker } from "./components/ThemePicker";
 import type {
   AnalyticsResponse,
   CitationsResponse,
@@ -68,7 +70,7 @@ const VIEW_TITLES: Record<ActiveView, { title: string; hint: string }> = {
 export function App() {
   const route = useRoute();
   const view = route.view;
-  const [themePref, cycleTheme] = useTheme();
+  const [themePref, setThemePref, systemPair, setSystemPair] = useTheme();
   const notes = useNotes();
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -388,14 +390,30 @@ export function App() {
         icon: "download",
         run: () => downloadText(`review-notes.md`, notesToMarkdown(notes, projectName), "text/markdown"),
       },
-      { id: "action:theme", group: "操作", title: "切换主题", subtitle: `当前：${THEME_LABEL[themePref]}`, icon: themePref === "dark" ? "moon" : themePref === "light" ? "sun" : "monitor", run: cycleTheme },
+      {
+        id: "theme:system",
+        group: "外观",
+        title: "切换外观：跟随系统",
+        subtitle: themePref === "system" ? "当前外观" : `当前：${THEME_LABEL[themePref]}`,
+        keywords: "theme appearance system auto 主题 外观 配色",
+        icon: "monitor",
+        run: () => setThemePref("system"),
+      },
+      ...THEMES.map<PaletteItem>((t) => ({
+        id: `theme:${t.id}`,
+        group: "外观",
+        title: `切换外观：${t.name}`,
+        subtitle: themePref === t.id ? "当前外观" : `${t.en} · ${t.scheme === "dark" ? "深色" : "浅色"}`,
+        keywords: `theme appearance ${t.id} ${t.en} ${t.scheme} 主题 外观 配色`,
+        icon: t.scheme === "dark" ? "moon" : "sun",
+        run: () => setThemePref(t.id),
+      })),
       { id: "action:refresh", group: "操作", title: "重新读取论文", icon: "refresh", run: () => void loadCore(true) },
     );
     return items;
-  }, [overview, reader, figures, tables, notes, openNotes, themePref, nav, projectName, cycleTheme, loadCore, openAiAccess]);
+  }, [overview, reader, figures, tables, notes, openNotes, themePref, nav, projectName, setThemePref, loadCore, openAiAccess]);
 
   const liveLabel = sseState === "live" ? "实时监听" : sseState === "connecting" ? "连接中" : "已断开";
-  const themeIcon: IconName = themePref === "dark" ? "moon" : themePref === "light" ? "sun" : "monitor";
   const title = VIEW_TITLES[view];
 
   let content: ReactNode = null;
@@ -428,7 +446,16 @@ export function App() {
         );
         break;
       case "figures":
-        content = figures && <FigureView data={figures} focusId={route.params.focus} showOrphansInitially={route.params.orphans === "1"} navDirective={navDirective} onUiStateChange={handleFigureUiState} />;
+        content = figures && (
+          <FigureView
+            data={figures}
+            focusId={route.params.focus}
+            showOrphansInitially={route.params.orphans === "1"}
+            navDirective={navDirective}
+            onUiStateChange={handleFigureUiState}
+            paperMeta={{ year: extractYearFromText(overview.updated_at), venue: "Thesis", title: overview.project.name }}
+          />
+        );
         break;
       case "tables":
         content = tables && <TableView data={tables} focusId={route.params.focus} navDirective={navDirective} onUiStateChange={handleTableUiState} />;
@@ -540,20 +567,21 @@ export function App() {
             <kbd className="kbd">⌘K</kbd>
           </button>
           <div className="topbar-actions">
-            <button type="button" className="icon-btn ai-access-trigger" onClick={openAiAccess}>AI Access</button>
-            <button type="button" className="icon-btn with-badge reviews-trigger" aria-label={`AI 审阅，${openReviewCount} 条待处理`} title="AI 审阅" onClick={() => setReviewsOpen(true)}>
-              <Icon name="check" />
-              {openReviewCount > 0 && <span className="badge-dot mono">{openReviewCount}</span>}
+            <button type="button" className="topbar-btn ai-access-trigger" onClick={openAiAccess}>AI Access</button>
+            <button type="button" className="topbar-btn with-badge reviews-trigger" aria-label={`AI 审阅，${openReviewCount} 条待处理`} title="AI 审阅" onClick={() => setReviewsOpen(true)}>
+              <Icon name="check" size={16} />
+              <span className="topbar-btn-label">审阅</span>
+              {openReviewCount > 0 && <span className="badge-pill mono">{openReviewCount}</span>}
             </button>
-            <button type="button" className="icon-btn with-badge" aria-label={`审阅清单，${openNotes} 条待处理`} title="审阅清单" onClick={() => setChecklistOpen(true)}>
-              <Icon name="list" />
-              {openNotes > 0 && <span className="badge-dot mono">{openNotes}</span>}
+            <button type="button" className="topbar-btn with-badge" aria-label={`审阅清单，${openNotes} 条待处理`} title="审阅清单" onClick={() => setChecklistOpen(true)}>
+              <Icon name="list" size={16} />
+              <span className="topbar-btn-label">清单</span>
+              {openNotes > 0 && <span className="badge-pill mono">{openNotes}</span>}
             </button>
-            <button type="button" className="icon-btn" aria-label={`主题：${THEME_LABEL[themePref]}（点击切换）`} title={`主题：${THEME_LABEL[themePref]}`} onClick={cycleTheme}>
-              <Icon name={themeIcon} />
-            </button>
-            <button type="button" className="icon-btn" aria-label="重新读取论文" title="重新读取论文" onClick={() => void loadCore(true)}>
-              <Icon name="refresh" />
+            <ThemePicker pref={themePref} onChange={setThemePref} systemPair={systemPair} onSystemPairChange={setSystemPair} />
+            <button type="button" className="topbar-btn" aria-label="重新读取论文" title="重新读取论文" onClick={() => void loadCore(true)}>
+              <Icon name="refresh" size={16} />
+              <span className="topbar-btn-label">刷新</span>
             </button>
           </div>
         </header>

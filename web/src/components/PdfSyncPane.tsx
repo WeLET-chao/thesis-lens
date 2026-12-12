@@ -1,12 +1,15 @@
 /// <reference types="vite/client" />
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type RenderTask } from "pdfjs-dist";
 import workerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import type { ReaderPdfMeta, SyncTexBox } from "../types";
 import { Icon } from "./Icon";
 import "../styles/reader-split.css";
 
 GlobalWorkerOptions.workerSrc = workerSrc;
+export interface ReaderPdfMeta { available: boolean; filename: string | null; size_bytes: number; mtime_ns: number; page_count: number | null; synctex_available: boolean }
+export interface SyncTexBox { page: number; x: number; y: number; h: number; v: number; width: number; height: number }
+export interface SyncTexForwardResult { available: boolean; page: number | null; boxes: SyncTexBox[] }
+export interface SyncTexBackwardResult { available: boolean; file: string | null; line: number | null; column: number | null }
 export interface PdfSyncPaneProps {
   pdfUrl: string; pdfMeta: ReaderPdfMeta; highlightBoxes: SyncTexBox[];
   targetPage?: number | null; syncPulseKey?: number;
@@ -17,7 +20,6 @@ export interface PdfSyncPaneProps {
 }
 interface PageSize { width: number; height: number }
 const behavior = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" as const : "smooth" as const;
-const assetRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist/" : "/pdfjs/";
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 /** Double flash runs ~0.9s; drop the boxes right after so nothing ever lingers on the page. */
 const FLASH_CLEAR_MS = 1050;
@@ -77,6 +79,10 @@ export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncP
   const [sizes, setSizes] = useState<Record<number, PageSize>>({});
   const [error, setError] = useState<string | null>(null);
   const [width, setWidth] = useState(600);
+  const [height, setHeight] = useState(800);
+  /** Bumps each time the pane comes back from display:none (which drops scroll offsets). */
+  const [shownTick, setShownTick] = useState(0);
+  const scrollRatio = useRef(0);
   const [zoom, setZoom] = useState("fit");
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
@@ -93,11 +99,10 @@ export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncP
     let cancelled = false;
     const task = getDocument({
       url: pdfUrl,
-      cMapUrl: `${assetRoot}cmaps/`,
+      cMapUrl: "/pdfjs/cmaps/",
       cMapPacked: true,
-      iccUrl: `${assetRoot}iccs/`,
-      standardFontDataUrl: `${assetRoot}standard_fonts/`,
-      wasmUrl: `${assetRoot}wasm/`,
+      standardFontDataUrl: "/pdfjs/standard_fonts/",
+      wasmUrl: "/pdfjs/wasm/",
     });
     void (async () => {
       const loaded = await task.promise;
@@ -122,12 +127,25 @@ export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncP
   useEffect(() => {
     const node = scroll.current;
     if (!node) return;
-    const observer = new ResizeObserver(() => { if (node.clientWidth > 0) setWidth(Math.max(1, node.clientWidth - 32)); });
+    let hidden = node.clientWidth === 0;
+    const observer = new ResizeObserver(() => {
+      if (node.clientWidth === 0) { hidden = true; return; }
+      setWidth(Math.max(1, node.clientWidth - 32));
+      setHeight(Math.max(1, node.clientHeight - 40));
+      if (hidden) { hidden = false; setShownTick(t => t + 1); }
+    });
     observer.observe(node);
     return () => observer.disconnect();
   }, [pdfMeta.available]);
   const baseWidth = sizes[1]?.width ?? 612;
-  const scale = zoom === "fit" ? width / baseWidth : Number(zoom);
+  const baseHeight = sizes[1]?.height ?? 792;
+  const scale = zoom === "fit" ? width / baseWidth : zoom === "page" ? Math.min(width / baseWidth, height / baseHeight) : Number(zoom);
+  // Keep the reading position when the pane is resized, re-zoomed or shown again.
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    if (!viewport || !doc || viewport.clientHeight === 0) return;
+    viewport.scrollTop = scrollRatio.current * viewport.scrollHeight;
+  }, [scale, shownTick, doc]);
   useEffect(() => { setPageInput(String(page)); }, [page]);
   useEffect(() => {
     if (!ripple) return;
@@ -175,20 +193,23 @@ export function PdfSyncPane({ pdfUrl, pdfMeta, highlightBoxes, targetPage, syncP
     setRipple({ page: n, x, y, key: performance.now() });
     onBackwardSync(n, x, y);
   };
-  if (!pdfMeta.available) return <div className="reader-pane-message">当前论文尚未检测到已编译的 PDF</div>;
+  if (!pdfMeta.available) return <div className="reader-pane-message">当前论文尚未检测到已编译的 PDF（main.pdf）</div>;
   return <section className="pdf-sync-pane" aria-label="PDF 成稿">
     <div className="pdf-toolbar">
-      <button type="button" aria-label="上一页" disabled={!doc || page <= 1} onClick={() => jump(page - 1)}><Icon name="up" /></button>
-      <form onSubmit={e => { e.preventDefault(); jump(Number(pageInput)); }}><input aria-label="跳转 PDF 页码" type="number" min={1} max={doc?.numPages ?? 1} value={pageInput} onChange={e => setPageInput(e.target.value)} disabled={!doc} /><span> / {doc?.numPages ?? "—"}</span></form>
-      <button type="button" aria-label="下一页" disabled={!doc || page >= doc.numPages} onClick={() => jump(page + 1)}><Icon name="down" /></button>
-      <select aria-label="PDF 缩放" value={zoom} onChange={e => setZoom(e.target.value)}><option value="fit">适应宽度</option>{[.75, 1, 1.25, 1.5].map(n => <option key={n} value={n}>{n * 100}%</option>)}</select>
-      <button type="button" aria-pressed={clickMode} disabled={!onBackwardSync || !pdfMeta.synctex_available} onClick={() => setClickMode(!clickMode)} title="关闭时双击 PDF 反查，支持正常选择文字">单击反查</button>
+      <span className="pdf-pager">
+        <button type="button" aria-label="上一页" title="上一页" disabled={!doc || page <= 1} onClick={() => jump(page - 1)}><Icon name="up" size={14} /></button>
+        <form onSubmit={e => { e.preventDefault(); jump(Number(pageInput)); }}><input aria-label="跳转 PDF 页码" type="number" min={1} max={doc?.numPages ?? 1} value={pageInput} onChange={e => setPageInput(e.target.value)} disabled={!doc} /><span className="pdf-page-total">/ {doc?.numPages ?? "—"}</span></form>
+        <button type="button" aria-label="下一页" title="下一页" disabled={!doc || page >= doc.numPages} onClick={() => jump(page + 1)}><Icon name="down" size={14} /></button>
+      </span>
+      <select aria-label="PDF 缩放" value={zoom} onChange={e => setZoom(e.target.value)}><option value="fit">适应宽度</option><option value="page">整页</option>{[.75, 1, 1.25, 1.5, 2].map(n => <option key={n} value={n}>{n * 100}%</option>)}</select>
+      <button type="button" aria-pressed={clickMode} disabled={!onBackwardSync || !pdfMeta.synctex_available} onClick={() => setClickMode(!clickMode)} title={clickMode ? "当前：单击页面即反查（点此恢复双击反查与文字选择）" : "当前：双击页面反查，可正常选择文字（点此改为单击反查）"}>单击反查</button>
+      <span className="pdf-sync-status" role="status" title={statusMessage ?? undefined}>{statusMessage || (doc ? clickMode ? "单击页面定位源码" : "双击页面定位源码 · 可选择复制文字" : "正在加载 PDF…")}</span>
     </div>
-    <div className="pdf-sync-status" role="status">{statusMessage || (doc ? clickMode ? "单击页面定位源码" : "双击页面定位源码 · 可选择复制文字" : "正在加载 PDF…")}</div>
     {error && <p className="reader-pane-message" role="alert">PDF 加载失败：{error}</p>}
     <div className={`pdf-scroll-viewport${clickMode ? " is-click-sync" : ""}`} ref={scroll} tabIndex={0} aria-label="PDF 页面" onScroll={() => {
       const viewport = scroll.current;
-      if (!viewport) return;
+      if (!viewport || viewport.clientHeight === 0) return;
+      if (viewport.scrollHeight > 0) scrollRatio.current = viewport.scrollTop / viewport.scrollHeight;
       const center = viewport.scrollTop + viewport.clientHeight / 2;
       for (const [n, node] of pages.current) if (node.offsetTop + node.offsetHeight >= center) { setPage(n); break; }
     }}>

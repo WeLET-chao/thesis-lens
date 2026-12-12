@@ -4,8 +4,11 @@ import {
   fetchReaderSource,
   fetchSyncTexBackward,
   fetchSyncTexForward,
+  figureImageUrl,
   readerPdfUrl,
 } from "../api";
+import { extractYearFromText } from "../lib/lightboxMeta";
+import type { LightboxItem, PaperMeta } from "../lib/lightboxMeta";
 import { toggleNote, useNotes } from "../lib/notes";
 import { navigate, routeHref } from "../lib/router";
 import { readStored, writeStored } from "../lib/storage";
@@ -26,6 +29,7 @@ import type {
   TodoItem,
 } from "../types";
 import { Icon } from "./Icon";
+import { ImageLightbox } from "./ImageLightbox";
 import { LatexSourcePane } from "./LatexSourcePane";
 import { MathText, formatCiteNumbers, splitCiteKeys } from "./MathText";
 import type { ReaderRefInfo } from "./MathText";
@@ -38,8 +42,8 @@ import {
   ReaderHighlightBar,
   ReaderSelectionToolbar,
 } from "./ReaderSelectionToolbar";
-import { ReaderSplitPane, SINGLE_WIDTH_PRESETS, useReaderSplitState } from "./ReaderSplitPane";
-import type { RightPaneMode } from "./ReaderSplitPane";
+import { PANE_DOM_ID, PANE_ICON, PANE_LABEL, PANE_ORDER, ReaderSplitPane, SINGLE_WIDTH_PRESETS, useReaderSplitState } from "./ReaderSplitPane";
+import type { ComparePane } from "./ReaderSplitPane";
 
 const PdfSyncPane = lazy(() => import("./PdfSyncPane").then(({ PdfSyncPane }) => ({ default: PdfSyncPane })));
 
@@ -79,7 +83,6 @@ interface ReaderPrefs {
   font: "serif" | "sans";
   insights: boolean;
   outlineCollapsed: boolean;
-  rightMode: RightPaneMode;
   scrollFollow: boolean;
 }
 
@@ -90,7 +93,6 @@ const TOKEN_STRIP_RE = /#([A-Za-z][\w-]*:[\w:.-]*[\w])|\[([A-Za-z][\w:.-]*(?:\s*
 /** Double-clicks on these never trigger forward sync (they have their own click semantics). */
 const DBL_IGNORE = "button, a, input, select, textarea, summary, label, .cite-chip, .ref-chip, .reader-hl-note, .para-gutter, .reader-eq-actions, .reader-float-actions";
 const FLASH_MS = 1000;
-const RIGHT_PANE_ID = "reader-compare-pane";
 
 function headingDepth(level: OutlineHeading["level"]): number {
   return level === "chapter" ? 0 : level === "section" ? 1 : level === "subsection" ? 2 : 3;
@@ -119,7 +121,6 @@ export function ReaderView({
     font: "serif",
     insights: true,
     outlineCollapsed: false,
-    rightMode: reader.pdf?.available ? "pdf" : "source",
     scrollFollow: false,
     ...readStored<Partial<ReaderPrefs>>(PREFS_KEY, {}),
   }));
@@ -129,9 +130,16 @@ export function ReaderView({
   const [activeHeading, setActiveHeading] = useState<number | null>(null);
   const [flashLine, setFlashLine] = useState<number | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
-  const split = useReaderSplitState();
-  const splitOpen = split.open;
+  const split = useReaderSplitState(reader.pdf?.available ? "pdf" : "source");
+  const panes = split.panes;
+  const readerVisible = panes.includes("reader");
+  const sourceVisible = panes.includes("source");
+  const pdfVisible = panes.includes("pdf");
+  const isDual = panes.length === 2;
+  /** Reader line to focus once the reading pane has been revealed by a layout switch. */
+  const [pendingFocus, setPendingFocus] = useState<{ line: number; key: number } | null>(null);
   const [typoOpen, setTypoOpen] = useState(false);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const typoRef = useRef<HTMLDivElement | null>(null);
   const flashTimer = useRef<number | null>(null);
   const flashFrame = useRef<number | null>(null);
@@ -301,6 +309,44 @@ export function ReaderView({
     };
   }, [reader, overview.todos, figures, tables, currentFile, longThreshold]);
 
+  const paperMeta = useMemo<PaperMeta>(
+    () => ({
+      year: extractYearFromText(overview.updated_at),
+      venue: "Thesis",
+      title: overview.project.name,
+    }),
+    [overview.updated_at, overview.project.name],
+  );
+
+  const chapterLightboxItems = useMemo<LightboxItem[]>(() => {
+    const rev = figures?.revision ?? 0;
+    const out: LightboxItem[] = [];
+    for (const b of blocks) {
+      if (b.kind !== "figure") continue;
+      for (const a of b.figure.assets) {
+        if (!a.exists || !a.asset_id) continue;
+        out.push({
+          id: `${b.figure.id}::${a.asset_id}`,
+          src: figureImageUrl(a.asset_id, 300, rev),
+          figureLabel: `图 ${b.figure.number}`,
+          caption: b.figure.caption_zh || b.figure.caption_en || "",
+          subcaption: a.subcaption || "",
+          alt: a.subcaption || b.figure.caption_zh || b.figure.caption_en || a.filename,
+          filenameHint: a.filename,
+        });
+      }
+    }
+    return out;
+  }, [blocks, figures?.revision]);
+
+  const openChapterLightbox = useCallback(
+    (figureId: string, assetId: string) => {
+      const idx = chapterLightboxItems.findIndex((x) => x.id === `${figureId}::${assetId}`);
+      if (idx >= 0) setLightboxIdx(idx);
+    },
+    [chapterLightboxItems],
+  );
+
   const q = query.trim().toLowerCase();
 
   // Count search hits after render and keep the active one in view.
@@ -366,9 +412,9 @@ export function ReaderView({
     if (!line) window.scrollTo({ top: 0 });
   }, [currentFile, line]);
 
-  // Load LaTeX source when source pane is active or opened.
+  // Load LaTeX source whenever the source pane is part of the layout.
   useEffect(() => {
-    if (!splitOpen || prefs.rightMode !== "source" || !currentFile) return;
+    if (!sourceVisible || !currentFile) return;
     let cancelled = false;
     setSourceLoading(true);
     setSourceError(null);
@@ -385,7 +431,7 @@ export function ReaderView({
     return () => {
       cancelled = true;
     };
-  }, [splitOpen, prefs.rightMode, currentFile, reader.revision]);
+  }, [sourceVisible, currentFile, reader.revision]);
 
   // Track the heading currently in view for the outline.
   useEffect(() => {
@@ -406,28 +452,15 @@ export function ReaderView({
     return () => observer.disconnect();
   }, [blocks]);
 
-  const handleForwardSync = useCallback(
-    async (targetLine: number, options?: { openPane?: boolean; endLine?: number; silent?: boolean }) => {
-      const openPane = options?.openPane ?? true;
-      if (openPane && !splitOpen) {
-        // Reopen in the last-used mode; fall back to source when no compiled PDF exists.
-        if (prefs.rightMode === "pdf" && !reader.pdf?.available) {
-          setPrefs((p) => ({ ...p, rightMode: "source" }));
-        }
-        split.setOpen(true);
-      }
-      setSourceActiveLine(targetLine);
-      setSourceActiveEndLine(options?.endLine ?? targetLine);
-      setSourcePulseKey((k) => k + 1);
-
+  /** Forward SyncTeX: locate a source line of the current chapter on the PDF and double-flash it. */
+  const queryPdf = useCallback(
+    async (targetLine: number, silent?: boolean) => {
       if (!reader.pdf?.synctex_available) {
-        if (!options?.silent && prefs.rightMode === "pdf") {
-          setSyncStatus("SyncTeX 不可用（请检查 main.synctex.gz）");
-        }
+        if (!silent) setSyncStatus("SyncTeX 不可用（请检查 main.synctex.gz）");
         return;
       }
       try {
-        if (!options?.silent) setSyncStatus(`正在定位 ${currentFile}:${targetLine}…`);
+        if (!silent) setSyncStatus(`正在定位 ${currentFile}:${targetLine}…`);
         const res = await fetchSyncTexForward(currentFile, targetLine, 1);
         if (res.boxes.length > 0) {
           setSyncBoxes(res.boxes);
@@ -435,16 +468,36 @@ export function ReaderView({
           setSyncRequestedAt(Date.now());
           setSyncPulseKey((k) => k + 1);
           setSyncStatus(`已定位至第 ${res.page} 页（${currentFile}:${targetLine}）`);
-        } else if (!options?.silent) {
+        } else if (!silent) {
           setSyncStatus(`SyncTeX 未返回 ${currentFile}:${targetLine} 的页坐标`);
         }
       } catch (err) {
-        if (!options?.silent) {
+        if (!silent) {
           setSyncStatus(`SyncTeX 查询失败：${err instanceof Error ? err.message : String(err)}`);
         }
       }
     },
-    [currentFile, prefs.rightMode, reader.pdf?.synctex_available, reader.pdf?.available, splitOpen, split.setOpen],
+    [currentFile, reader.pdf?.synctex_available],
+  );
+
+  // Compare pane to unfold from the single reading column: last one used next to it, else PDF.
+  const preferredCompare: ComparePane = !reader.pdf?.available ? "source" : split.lastCompare ?? "pdf";
+
+  const handleForwardSync = useCallback(
+    async (targetLine: number, options?: { openPane?: boolean; endLine?: number; silent?: boolean }) => {
+      const openPane = options?.openPane ?? true;
+      let showPdf = pdfVisible;
+      if (openPane && readerVisible && panes.length === 1) {
+        // Only the reading text is showing: unfold the preferred comparison pane next to it.
+        split.reveal(preferredCompare, "reader");
+        showPdf = preferredCompare === "pdf";
+      }
+      setSourceActiveLine(targetLine);
+      setSourceActiveEndLine(options?.endLine ?? targetLine);
+      setSourcePulseKey((k) => k + 1);
+      if (showPdf) await queryPdf(targetLine, options?.silent);
+    },
+    [pdfVisible, readerVisible, panes.length, preferredCompare, split.reveal, queryPdf],
   );
 
   const blockDoubleClick = useCallback(
@@ -472,21 +525,42 @@ export function ReaderView({
         setSourceActiveLine(res.line);
         setSourceActiveEndLine(res.line);
         setSourcePulseKey((k) => k + 1);
+        const known = res.file === currentFile || docs.some((d) => d.file === res.file);
+        // Pure PDF has nothing to point at: unfold the reading text beside it (精读 | PDF).
+        const revealReader = !readerVisible && !sourceVisible && known;
+        if (revealReader) split.reveal("reader", "pdf");
         if (res.file === currentFile) {
-          focusLeftLine(res.line);
-        } else if (docs.some((d) => d.file === res.file)) {
+          if (readerVisible) focusLeftLine(res.line);
+          else if (revealReader) setPendingFocus({ line: res.line, key: Date.now() });
+        } else if (known) {
+          // Other chapter: switch first; reader deep-link and the source reload follow the route.
           navigate("reader", { file: res.file, line: res.line });
         }
       } catch (err) {
         setSyncStatus(`反查失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [currentFile, docs, focusLeftLine],
+    [currentFile, docs, focusLeftLine, readerVisible, sourceVisible, split.reveal],
   );
 
-  // Optional scroll-follow mode: sync right pane to the topmost visible block (400ms debounce).
+  // Focus the reading text once a layout switch has made it visible.
   useEffect(() => {
-    if (!splitOpen || !prefs.scrollFollow || !bodyRef.current) return;
+    if (!pendingFocus || !readerVisible) return;
+    const timer = window.setTimeout(() => {
+      focusLeftLine(pendingFocus.line);
+      setPendingFocus(null);
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [pendingFocus, readerVisible, focusLeftLine]);
+
+  // The typography menu only concerns the reading text.
+  useEffect(() => {
+    if (!readerVisible) setTypoOpen(false);
+  }, [readerVisible]);
+
+  // Optional scroll-follow mode (reading text + one comparison pane): sync to the topmost visible block (400ms debounce).
+  useEffect(() => {
+    if (!readerVisible || !isDual || !prefs.scrollFollow || !bodyRef.current) return;
     const root = bodyRef.current;
     let timer: number | null = null;
     const observer = new IntersectionObserver(
@@ -510,7 +584,7 @@ export function ReaderView({
       if (timer !== null) window.clearTimeout(timer);
       observer.disconnect();
     };
-  }, [splitOpen, prefs.scrollFollow, blocks, handleForwardSync]);
+  }, [readerVisible, isDual, prefs.scrollFollow, blocks, handleForwardSync]);
 
   // Popover builders & hover coordination
   const cancelPopoverClose = useCallback(() => {
@@ -751,8 +825,9 @@ export function ReaderView({
                 aria-current={activeHeading === h.line ? "location" : undefined}
                 onClick={(e) => {
                   e.preventDefault();
-                  focusLeftLine(h.line);
-                  if (splitOpen) void handleForwardSync(h.line, { openPane: false });
+                  if (readerVisible) focusLeftLine(h.line);
+                  // Pure source / pure PDF: the outline drives the visible pane directly.
+                  if (sourceVisible || pdfVisible) void handleForwardSync(h.line, { openPane: false });
                 }}
               >
                 {h.title}
@@ -787,27 +862,21 @@ export function ReaderView({
     synctex_available: false,
   };
 
-  const chooseRight = (mode: RightPaneMode) => {
-    if (split.open && prefs.rightMode === mode) {
-      split.setOpen(false);
-      return;
-    }
-    setPrefs((p) => ({ ...p, rightMode: mode }));
-    split.setOpen(true);
-  };
+  const viewName = panes.map((x) => PANE_LABEL[x]).join(" | ");
 
   const controlBar = (
     <div className="reader-bar" role="toolbar" aria-label="精读控制栏">
       <div className="reader-bar-start">
         <button
           type="button"
-          className="reader-bar-icon"
+          className="reader-bar-btn"
           aria-pressed={!prefs.outlineCollapsed}
           aria-label={prefs.outlineCollapsed ? "展开目录" : "收起目录"}
           title={prefs.outlineCollapsed ? "展开目录" : "收起目录"}
           onClick={() => setPrefs((p) => ({ ...p, outlineCollapsed: !p.outlineCollapsed }))}
         >
-          <Icon name="sidebar" size={17} />
+          <Icon name="sidebar" size={16} />
+          <span className="reader-bar-label">{prefs.outlineCollapsed ? "展开目录" : "目录"}</span>
         </button>
         {prefs.outlineCollapsed && (
           <select
@@ -823,6 +892,13 @@ export function ReaderView({
             ))}
           </select>
         )}
+        {!readerVisible && !prefs.outlineCollapsed && (
+          <span className="reader-bar-context" title={`${doc.label} · ${currentFile}`}>
+            <span className="reader-bar-context-doc">{doc.label}</span>
+            <span className="reader-bar-context-view">{viewName}</span>
+          </span>
+        )}
+        {readerVisible && (
         <div className="reader-search">
           <Icon name="search" size={14} />
           <input
@@ -866,8 +942,10 @@ export function ReaderView({
             </>
           )}
         </div>
+        )}
       </div>
       <div className="reader-bar-end">
+        {readerVisible && (
         <div className="reader-typo" ref={typoRef}>
           <button
             type="button"
@@ -903,7 +981,7 @@ export function ReaderView({
                   </button>
                 </div>
               </div>
-              {split.wide && !split.open && (
+              {split.wide && panes.length === 1 && readerVisible && (
                 <div className="reader-typo-row">
                   <span>栏宽</span>
                   <div className="segmented" role="group" aria-label="单栏阅读宽度">
@@ -929,37 +1007,28 @@ export function ReaderView({
                   onChange={(e) => setPrefs((p) => ({ ...p, insights: e.target.checked }))}
                 />
               </label>
-              <p className="reader-typo-hint">双击正文任意段落、公式或图表，可在右侧 PDF / 源码中定位。</p>
+              <p className="reader-typo-hint">双击正文任意段落、公式或图表，可在对照栏（PDF / 源码）中定位；仅精读时会自动展开上次的对照栏。</p>
             </div>
           )}
         </div>
-        <div className="reader-mode-seg" role="group" aria-label="对照视图">
-          {!split.wide && (
-            <button type="button" aria-pressed={!split.open} onClick={() => split.setOpen(false)}>
-              <Icon name="reader" size={15} />
-              <span>精读</span>
-            </button>
-          )}
-          <button
-            type="button"
-            aria-pressed={split.open && prefs.rightMode === "pdf"}
-            aria-controls={RIGHT_PANE_ID}
-            onClick={() => chooseRight("pdf")}
-            title={!pdfMeta.available ? "尚无已编译 PDF" : split.open && prefs.rightMode === "pdf" ? "收起 PDF 对照" : "打开 PDF 成稿对照"}
-          >
-            <Icon name="pdf" size={15} />
-            <span>PDF</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={split.open && prefs.rightMode === "source"}
-            aria-controls={RIGHT_PANE_ID}
-            onClick={() => chooseRight("source")}
-            title={split.open && prefs.rightMode === "source" ? "收起源码对照" : "打开 LaTeX 源码对照"}
-          >
-            <Icon name="code" size={15} />
-            <span>源码</span>
-          </button>
+        )}
+        <div className={`reader-mode-seg${isDual ? " is-dual" : ""}`} role="group" aria-label={`视图：${viewName}`}>
+          {PANE_ORDER.map((pane) => {
+            const noPdf = pane === "pdf" && !pdfMeta.available;
+            return (
+              <button
+                key={pane}
+                type="button"
+                aria-pressed={panes.includes(pane)}
+                aria-controls={PANE_DOM_ID[pane]}
+                onClick={() => split.toggle(pane)}
+                title={`${split.describe(pane)}${noPdf ? "（尚无已编译 PDF）" : ""}`}
+              >
+                <Icon name={PANE_ICON[pane]} size={15} />
+                <span>{PANE_LABEL[pane]}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -1138,6 +1207,8 @@ export function ReaderView({
                 kind="figure"
                 figure={b.figure}
                 revision={figures?.revision ?? 0}
+                paperMeta={paperMeta}
+                onOpenLightbox={openChapterLightbox}
                 flash={flashLine === b.line}
                 onSyncRight={(ln) => void handleForwardSync(ln, { openPane: true })}
                 onDoubleClick={blockDoubleClick(b.figure.line)}
@@ -1163,6 +1234,15 @@ export function ReaderView({
         docLabel={doc.label}
         onSyncRight={(ln) => void handleForwardSync(ln, { openPane: true })}
       />
+
+      {lightboxIdx !== null && chapterLightboxItems.length > 0 && (
+        <ImageLightbox
+          items={chapterLightboxItems}
+          initialIndex={lightboxIdx}
+          meta={paperMeta}
+          onClose={() => setLightboxIdx(null)}
+        />
+      )}
 
       <ReaderPopover
         target={popover}
@@ -1200,7 +1280,7 @@ export function ReaderView({
     <div
       className={`reader-layout size-${prefs.size} font-${prefs.font} ${prefs.insights ? "with-insights" : ""} ${
         prefs.outlineCollapsed ? "is-outline-collapsed" : ""
-      } ${splitOpen ? "is-split-open" : ""}`}
+      } ${isDual ? "is-split-open" : ""} is-view-${panes.join("-")}`}
     >
       <aside className="reader-side">
         <label className="field">
@@ -1222,8 +1302,8 @@ export function ReaderView({
 
       <ReaderSplitPane
         toolbar={controlBar}
-        left={leftReadingColumn}
-        pdfPane={
+        reader={leftReadingColumn}
+        pdf={
           <Suspense fallback={<div className="reader-pane-message">正在载入 PDF…</div>}>
             <PdfSyncPane
               pdfUrl={readerPdfUrl(reader.revision, pdfMeta.mtime_ns)}
@@ -1237,7 +1317,7 @@ export function ReaderView({
             />
           </Suspense>
         }
-        sourcePane={
+        source={
           <LatexSourcePane
             source={sourceData}
             loading={sourceLoading}
@@ -1245,24 +1325,49 @@ export function ReaderView({
             activeLine={sourceActiveLine}
             activeEndLine={sourceActiveEndLine}
             pulseKey={sourcePulseKey}
-            onSelectLine={(ln) => {
+            hideFileLabel
+            onSelectLine={(ln, via) => {
               suppressFollowUntilRef.current = Date.now() + 1200;
               setSourceActiveLine(ln);
               setSourceActiveEndLine(ln);
-              focusLeftLine(ln);
+              if (readerVisible) focusLeftLine(ln);
+              if (pdfVisible) void queryPdf(ln);
+              // Pure source: a click only marks the line; a double-click unfolds a partner pane.
+              if (!readerVisible && !pdfVisible && via === "dblclick") {
+                if (pdfMeta.available) {
+                  split.reveal("pdf", "source");
+                  void queryPdf(ln);
+                } else {
+                  split.reveal("reader", "source");
+                  setPendingFocus({ line: ln, key: Date.now() });
+                }
+              }
             }}
           />
         }
-        rightMode={prefs.rightMode}
-        open={split.open}
+        panes={panes}
         wide={split.wide}
-        onClose={() => split.setOpen(false)}
+        onClose={split.close}
+        onSolo={split.solo}
+        onRestore={split.restore}
+        restoreLabel={split.restoreLabel}
+        paneMeta={{
+          source: (
+            <>
+              <span className="mono">{sourceData?.file ?? currentFile}</span>
+              {panes.length === 1 && (
+                <span className="reader-dock-hint">双击代码行在{pdfMeta.available ? " PDF " : "精读"}中定位</span>
+              )}
+            </>
+          ),
+          pdf: pdfMeta.filename ? <span className="mono">{pdfMeta.filename}</span> : null,
+        }}
         scrollFollow={prefs.scrollFollow}
         onScrollFollowChange={(enabled) => setPrefs((p) => ({ ...p, scrollFollow: enabled }))}
-        synctexAvailable={pdfMeta.synctex_available}
+        followAvailable={{ source: true, pdf: pdfMeta.synctex_available }}
         singleWidth={split.singleWidth}
         onSingleWidthChange={split.setSingleWidth}
-        rightPaneId={RIGHT_PANE_ID}
+        resetKey={currentFile}
       />
     </div>
   );

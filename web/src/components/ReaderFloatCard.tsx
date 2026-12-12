@@ -1,19 +1,24 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useId, useMemo, useState } from "react";
 import type { FigureItem, TableItem } from "../types";
 import { figureImageUrl } from "../api";
+import type { LightboxItem, PaperMeta } from "../lib/lightboxMeta";
 import { routeHref } from "../lib/router";
 import { Icon } from "./Icon";
+import { ImageLightbox } from "./ImageLightbox";
 import { MathText } from "./MathText";
 import { NoteButton } from "./NoteButton";
 import "../styles/reader-rich.css";
 
 export type ReaderFloatCardProps = (
-  | { kind: "figure"; figure: FigureItem; revision: number }
+  | {
+      kind: "figure";
+      figure: FigureItem;
+      revision: number;
+      paperMeta?: PaperMeta;
+      onOpenLightbox?: (figureId: string, assetId: string) => void;
+    }
   | { kind: "table"; table: TableItem }
 ) & { defaultExpanded?: boolean; flash?: boolean; onSyncRight?: (line: number) => void; onDoubleClick?: (event: React.MouseEvent<HTMLElement>) => void };
-
-type FigureAsset = FigureItem["assets"][number];
 
 /** Shared by the full card and the bounded table preview. */
 export function ReaderBooktabs({ table, previewRows }: { table: TableItem; previewRows?: number }) {
@@ -35,40 +40,27 @@ export function ReaderBooktabs({ table, previewRows }: { table: TableItem; previ
   </div>;
 }
 
-function FigureLightbox({ asset, figure, revision, onClose }: { asset: FigureAsset; figure: FigureItem; revision: number; onClose: () => void }) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const pressedOutside = useRef(false);
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    dialog.showModal();
-    return () => { if (dialog.open) dialog.close(); };
-  }, []);
-  function outside(event: React.PointerEvent<HTMLDialogElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
-  }
-  return createPortal(<dialog
-    ref={dialogRef} className="reader-lightbox" aria-label={`图 ${figure.number} ${asset.subcaption || figure.caption_zh || figure.caption_en}`}
-    onClose={onClose}
-    onPointerDown={(event) => { pressedOutside.current = outside(event); }}
-    onPointerUp={(event) => { if (pressedOutside.current && outside(event)) event.currentTarget.close(); pressedOutside.current = false; }}
-  >
-    <form method="dialog" className="reader-lightbox-head">
-      <span>图 {figure.number}{asset.subcaption ? ` · ${asset.subcaption}` : ""}</span>
-      <button type="submit" autoFocus aria-label="关闭大图"><Icon name="x" size={20} /></button>
-    </form>
-    <img src={figureImageUrl(asset.asset_id, 300, revision)} alt={asset.subcaption || figure.caption_zh || figure.caption_en || asset.filename} />
-  </dialog>, document.body);
-}
-
 export function ReaderFloatCard(props: ReaderFloatCardProps) {
   const [expanded, setExpanded] = useState(props.defaultExpanded ?? false);
-  const [lightbox, setLightbox] = useState<FigureAsset | null>(null);
+  const [localLightboxIdx, setLocalLightboxIdx] = useState<number | null>(null);
   const contentId = useId();
   const item = props.kind === "figure" ? props.figure : props.table;
   const label = props.kind === "figure" ? "图" : "表";
   const asset = props.kind === "figure" ? props.figure.assets.find((a) => a.exists) : undefined;
+  const localItems = useMemo<LightboxItem[]>(() => {
+    if (props.kind !== "figure") return [];
+    return props.figure.assets
+      .filter((a) => a.exists && a.asset_id)
+      .map((a) => ({
+        id: `${props.figure.id}::${a.asset_id}`,
+        src: figureImageUrl(a.asset_id, 300, props.revision),
+        figureLabel: `图 ${props.figure.number}`,
+        caption: props.figure.caption_zh || props.figure.caption_en || "",
+        subcaption: a.subcaption || "",
+        alt: a.subcaption || props.figure.caption_zh || props.figure.caption_en || a.filename,
+        filenameHint: a.filename,
+      }));
+  }, [props]);
   const href = routeHref(props.kind === "figure" ? "figures" : "tables", { focus: item.id });
   const meta = [
     props.kind === "table" ? `${props.table.row_count}×${props.table.col_count}` : "",
@@ -79,7 +71,14 @@ export function ReaderFloatCard(props: ReaderFloatCardProps) {
     {expanded && (props.kind === "figure" ? <div className={props.figure.is_multi_image ? "reader-subfig-grid" : "reader-single-figure"}>
       {props.figure.assets.length === 0 && <p className="reader-rich-warning">图像缺失</p>}
       {props.figure.assets.map((image) => <figure key={`${image.asset_id}:${image.index}`}>
-        {image.exists ? <button type="button" className="reader-image-open" onClick={() => setLightbox(image)} aria-label={`查看大图：图 ${item.number} ${image.subcaption || image.filename}`}>
+        {image.exists ? <button type="button" className="reader-image-open" onClick={() => {
+          if (props.onOpenLightbox) {
+            props.onOpenLightbox(props.figure.id, image.asset_id);
+          } else {
+            const idx = localItems.findIndex((x) => x.id === `${props.figure.id}::${image.asset_id}`);
+            setLocalLightboxIdx(idx >= 0 ? idx : 0);
+          }
+        }} aria-label={`查看大图：图 ${item.number} ${image.subcaption || image.filename}`}>
           <img src={figureImageUrl(image.asset_id, 300, props.revision)} alt={image.subcaption || item.caption_zh || item.caption_en || image.filename} loading="lazy" />
         </button> : <p className="reader-rich-warning">图像缺失：{image.filename}</p>}
         {image.subcaption && <figcaption>{image.subcaption}</figcaption>}
@@ -117,6 +116,13 @@ export function ReaderFloatCard(props: ReaderFloatCardProps) {
   return <figure className={`reader-float-card is-${props.kind} ${expanded ? "is-expanded" : ""} ${props.flash ? "is-flash" : ""}`} data-line={item.line}
     onDoubleClick={props.onDoubleClick}>
     {props.kind === "figure" ? <>{expandedContent}{caption}</> : <>{caption}{expandedContent}</>}
-    {lightbox && props.kind === "figure" && <FigureLightbox asset={lightbox} figure={props.figure} revision={props.revision} onClose={() => setLightbox(null)} />}
+    {localLightboxIdx !== null && props.kind === "figure" && localItems.length > 0 && (
+      <ImageLightbox
+        items={localItems}
+        initialIndex={localLightboxIdx}
+        meta={props.paperMeta ?? {}}
+        onClose={() => setLocalLightboxIdx(null)}
+      />
+    )}
   </figure>;
 }
